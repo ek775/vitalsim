@@ -26,6 +26,7 @@ Dependencies are declared in [Cargo.toml](./Cargo.toml):
 | `reqwest` | JSON-over-HTTPS requests to a future LLM provider, using Rustls |
 | `serde`, `serde_json` | Structured scenario parameters and JSON request/response handling |
 | `ode_solvers` | Numerical integration of physiological differential equations |
+| `petgraph` | Circulatory topology validation and directed flow ordering |
 | `uom` | Unit-safe physical quantities using double-precision SI units |
 | `rand`, `rand_distr` | Random events and Gaussian variability |
 | `rand_chacha` | Seeded, independent random streams for reproducible scenarios |
@@ -143,6 +144,62 @@ cardiac.intervention(CardiacParameters {
 })?;
 assert_eq!(cardiac.sample().twelve_lead.ii, 0.2);
 assert_eq!(cardiac.elapsed().as_millis(), 1);
+# Ok::<(), vitalsim::physiology::InputError>(())
+```
+
+## Circulatory graph
+
+`circulation::Circulation` is the single circulatory system object owned by
+`Patient`. It owns an immutable anatomical topology and mutable per-node and
+per-connection flow state. Access it through `patient.circulation().graph()`
+or through a standalone `Circulation::graph()`.
+
+[circulation/graph.rs](./src/physiology/circulation/graph.rs) defines:
+
+- `CirculatoryGraph`: directed nodes and connections; `nodes()`,
+  `connections()`, `find(name)`, and `node(id)` expose read-only inspection.
+- `NodeId`: an identifier local to a graph.
+- `BloodNode`: anatomical name, `NodeKind`, and flow in liters/minute.
+- `BloodConnection`: source, destination, and flow in liters/minute.
+- `NodeKind`: artery, vein, organ vascular bed, or heart chamber.
+
+The adult scaffold includes the four heart chambers, aorta and venae cavae;
+bilateral pulmonary arteries and four pulmonary veins; coronary arteries
+(including LAD and circumflex) and coronary sinus; carotid, vertebral, jugular,
+subclavian, and upper-limb vessels; thoracic/bronchial and azygos pathways;
+celiac, mesenteric, hepatic portal, renal, adrenal, and gonadal pathways; and
+iliac, femoral, tibial, fibular, and saphenous lower-limb vessels. Organs and
+regional vascular beds connect arterial supply to venous drainage. Intestinal
+and splenic return passes through the portal vein and liver before the IVC.
+
+This is a **major-vessel model, not an exhaustive anatomical atlas**.
+Small branches and capillary networks are lumped into vascular beds; anatomical
+variants, collateral routes, and detailed organ supply are omitted. Coronary
+branching assumes right dominance. Bronchial return is simplified to the azygos
+system, omitting its pulmonary-venous shunt. Paired structures are separate nodes.
+The main pathways follow
+[OpenStax's circulatory pathways overview](https://openstax.org/books/anatomy-and-physiology-2e/pages/20-5-circulatory-pathways).
+
+Construction uses `petgraph` to validate/order a circuit with only the
+left-atrium-to-left-ventricle return cut for computation; the exposed topology
+retains the complete loop. Each `sample()` refreshes graph flow from configured
+cardiac output, dividing outflow **equally among downstream connections** and
+summing it at junctions. Flow is conserved, including portal and pulmonary
+return, but these allocations are placeholders and **not physiological organ
+perfusion estimates**. BP remains configured input. No resistance, compliance,
+blood-volume storage, pressure gradients, oxygen transport, or pulsatility is
+modeled yet; those will replace equal splitting using this graph as the basis.
+
+```rust
+use vitalsim::physiology::circulation::{Circulation, CirculationParameters};
+
+let mut circulation = Circulation::new(CirculationParameters {
+    co: 5.0, bp: [120.0, 80.0],
+})?;
+circulation.sample();
+let graph = circulation.graph();
+let liver = graph.find("liver").expect("liver is in the adult topology");
+assert!(graph.node(liver).unwrap().flow_l_min > 0.0);
 # Ok::<(), vitalsim::physiology::InputError>(())
 ```
 

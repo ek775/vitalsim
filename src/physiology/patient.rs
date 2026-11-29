@@ -48,6 +48,11 @@ pub struct Patient {
 }
 
 impl Patient {
+    /// Read-only access preserves synchronization with the patient's sample clock.
+    pub fn circulation(&self) -> &Circulation {
+        &self.circulation
+    }
+
     pub fn new(parameters: SimulationParameters) -> Result<Self, InputError> {
         parameters.validate()?;
         Ok(Self {
@@ -160,6 +165,9 @@ mod tests {
         assert_eq!(patient.cardiac.elapsed(), patient.elapsed);
         assert_eq!(patient.circulation.elapsed(), patient.elapsed);
         assert_eq!(patient.respiratory.elapsed(), patient.elapsed);
+        let graph = patient.circulation().graph();
+        let pump = graph.find("left ventricle").unwrap();
+        assert_eq!(graph.node(pump).unwrap().flow_l_min, patient.co[0]);
     }
 
     #[test]

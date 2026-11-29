@@ -3506,6 +3506,7 @@ dependencies = [
  "eframe",
  "egui_plot",
  "ode_solvers",
+ "petgraph",
  "rand",
  "rand_chacha",
  "rand_distr",

@@ -19,21 +19,26 @@ impl CirculationParameters {
     }
 }
 
-/// Standalone circulation interface. Outputs remain constant until reconfigured.
+/// Circulatory system owning the anatomical graph and its latest flow allocation.
+/// Monitor outputs remain configured constants until pressure dynamics exist.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Circulation {
     parameters: CirculationParameters,
     state: CirculationParameters,
     elapsed: Duration,
+    graph: CirculatoryGraph,
 }
 
 impl Circulation {
     pub fn new(parameters: CirculationParameters) -> Result<Self, InputError> {
         parameters.validate()?;
+        let mut graph = CirculatoryGraph::adult();
+        graph.refresh(parameters.co);
         Ok(Self {
             parameters,
             state: parameters,
             elapsed: Duration::ZERO,
+            graph,
         })
     }
 
@@ -45,10 +50,15 @@ impl Circulation {
         self.elapsed
     }
 
+    pub fn graph(&self) -> &CirculatoryGraph {
+        &self.graph
+    }
+
     /// Refresh the latest output after advancing simulated time by 1 ms.
     pub fn sample(&mut self) -> &CirculationParameters {
         self.elapsed += Duration::from_millis(1);
         self.state = self.parameters;
+        self.graph.refresh(self.state.co);
         &self.state
     }
 
@@ -70,3 +80,42 @@ impl Circulation {
 use std::time::Duration;
 
 use super::{InputError, input::nonnegative};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graph_tracks_configuration_on_next_sample_without_resetting_clock() {
+        let mut circulation = Circulation::new(CirculationParameters {
+            co: 5.0,
+            bp: [120.0, 80.0],
+        })
+        .unwrap();
+        let pump = circulation.graph().find("left ventricle").unwrap();
+        assert_eq!(circulation.graph().node(pump).unwrap().flow_l_min, 5.0);
+        circulation
+            .intervention(CirculationParameters {
+                co: 3.0,
+                bp: [90.0, 60.0],
+            })
+            .unwrap();
+        assert_eq!(circulation.graph().node(pump).unwrap().flow_l_min, 5.0);
+        assert_eq!(circulation.sample().co, 3.0);
+        assert_eq!(circulation.graph().node(pump).unwrap().flow_l_min, 3.0);
+        assert_eq!(circulation.elapsed(), Duration::from_millis(1));
+        let before = circulation.clone();
+        assert!(
+            circulation
+                .intervention(CirculationParameters {
+                    co: -1.0,
+                    bp: [90.0, 60.0]
+                })
+                .is_err()
+        );
+        assert_eq!(circulation, before);
+    }
+}
+pub mod graph;
+
+pub use graph::{BloodConnection, BloodNode, CirculatoryGraph, NodeId, NodeKind};
