@@ -1,0 +1,172 @@
+# VitalSim
+
+VitalSim is the starting point for a Rust application that will simulate live
+patient vitals from emulated physiology and display them like a paramedic's
+portable EKG monitor. Eventually, an LLM will interpret plain-language scenarios
+and condition-change prompts into simulation parameters.
+
+## Current status
+
+This is a scaffold only. The UI and AI interpreter are empty modules. The
+physiology library exposes a patient interface with configured, constant
+outputs and a one-millisecond simulation clock, but no physiological equations
+or intervention-response models yet. The executable prints a placeholder
+message; it does not open a monitor, contact an LLM, or run the patient API.
+No credentials or LLM provider configuration are required yet.
+
+## Libraries
+
+Dependencies are declared in [Cargo.toml](./Cargo.toml):
+
+| Library | Intended role |
+| --- | --- |
+| `eframe` | Cross-platform egui monitor UI, with OpenGL rendering and Linux X11/Wayland support |
+| `egui_plot` | Scrolling EKG and other vital-sign waveform plots |
+| `tokio` | Async LLM requests, timers, and channels between application components |
+| `reqwest` | JSON-over-HTTPS requests to a future LLM provider, using Rustls |
+| `serde`, `serde_json` | Structured scenario parameters and JSON request/response handling |
+| `ode_solvers` | Numerical integration of physiological differential equations |
+| `uom` | Unit-safe physical quantities using double-precision SI units |
+| `thiserror` | Typed errors for simulation and interpreter failures |
+| `tracing`, `tracing-subscriber` | Diagnostics and configurable logging |
+
+These libraries are selected for future implementation, not used by the
+placeholder executable yet. `eframe` exposes egui through `eframe::egui`;
+`egui_plot` 0.38 uses the matching egui 0.37 release.
+
+## Source layout
+
+- [src/main.rs](./src/main.rs): placeholder executable.
+- [src/lib.rs](./src/lib.rs): public module declarations.
+- [src/ui/](./src/ui/): future portable-monitor display and controls.
+- [src/interpreter/](./src/interpreter/): future scenario interpretation
+  and validation before applying parameters to the simulator.
+- [src/physiology/](./src/physiology/): importable `respiratory`, `cardiac`,
+  `circulation`, and `patient` modules. These replace the individual-organ
+  placeholders.
+  [cardiac/](./src/physiology/cardiac/),
+  [circulation/](./src/physiology/circulation/), and
+  [respiratory/](./src/physiology/respiratory/) each use a `mod.rs` entry point
+  so their implementations can grow into submodules without changing imports.
+
+## Patient interface
+
+`vitalsim::physiology::Patient` is the top-level object (PascalCase follows Rust
+type conventions). System parameter types are importable from their respective
+modules. `SimulationParameters`, `Intervention`, and `InputError` are also
+re-exported from `physiology`.
+
+The public outputs contain the **latest sample**, not growing histories:
+
+| Field | Shape | Units / order |
+| --- | --- | --- |
+| `etco2` | `[f64; 1]` | mmHg |
+| `spo2` | `[f64; 1]` | percent, 0-100 |
+| `co` | `[f64; 1]` | cardiac output, liters/minute |
+| `hr` | `[f64; 1]` | beats/minute |
+| `bp` | `[f64; 2]` | mmHg: systolic, diastolic |
+| `rr` | `[f64; 1]` | breaths/minute |
+| `twelve_lead` | `TwelveLead` | Named ECG amplitudes in mV |
+
+`cardiac::TwelveLead` replaces the indexed ECG array with named scalar fields:
+`i`, `ii`, `iii` (standard limb leads), `avr`, `avl`, `avf` (augmented limb
+leads), and `v1` through `v6` (precordial leads). For example, use
+`patient.twelve_lead.ii` rather than an array index. `TwelveLead::default()` is
+an all-zero signal, not a modeled normal ECG.
+
+- `Patient::new(parameters)` validates the initial configuration.
+- `sample()` advances `elapsed` by exactly one simulated millisecond, refreshes
+  all outputs, and returns a borrowed patient snapshot. It does not sleep or
+  guarantee wall-clock scheduling; callers retain samples if history is needed.
+- `simulation_parameters(input)` atomically replaces all system parameters.
+- `intervention(input)` atomically overrides only the selected systems.
+  This is a parameter-patch placeholder, not a modeled drug or procedure.
+
+Both input methods return `Result<(), InputError>`, preserve state on failure,
+and affect outputs on the next sample without resetting time. Inputs must be
+finite; scalar vitals and pressures must be nonnegative, SpO2 cannot exceed
+100%, and systolic pressure cannot be below diastolic pressure. ECG amplitudes
+may be negative. These are basic input checks, not clinical validation.
+
+```rust
+use vitalsim::physiology::{
+    Intervention, Patient, SimulationParameters,
+    cardiac::{CardiacParameters, TwelveLead},
+    circulation::CirculationParameters,
+    respiratory::RespiratoryParameters,
+};
+
+let respiratory = RespiratoryParameters { etco2: 35.0, spo2: 98.0, rr: 16.0 };
+let mut patient = Patient::new(SimulationParameters {
+    respiratory,
+    cardiac: CardiacParameters { hr: 80.0, twelve_lead: TwelveLead::default() },
+    circulation: CirculationParameters { co: 5.0, bp: [120.0, 80.0] },
+})?;
+patient.intervention(Intervention {
+    respiratory: Some(RespiratoryParameters { spo2: 95.0, ..respiratory }),
+    ..Intervention::default()
+})?;
+assert_eq!(patient.sample().spo2, [95.0]);
+# Ok::<(), vitalsim::physiology::InputError>(())
+```
+
+## System interfaces
+
+`cardiac::Cardiac`, `circulation::Circulation`, and `respiratory::Respiratory`
+are independently importable, stateful interfaces. Each accepts its system's
+parameter type and exposes:
+
+- `new(input)`: validate initial parameters and start at time zero.
+- `sample()`: advance simulated time by 1 ms and return borrowed system outputs.
+  The output currently uses the parameter type because all signals are constant.
+- `simulation_parameters(input)`: validate and replace that system's parameters.
+- `intervention(input)`: a validated whole-system parameter override.
+- `parameters()` and `elapsed()`: inspect configuration and simulated time.
+
+Updates apply on the next sample; invalid inputs leave state unchanged.
+`Patient` owns and samples these three interfaces together, keeping their clocks
+synchronized and validating all systems before applying a patient-wide update.
+There is no physiological coupling or real-time scheduler yet.
+
+```rust
+use vitalsim::physiology::cardiac::{Cardiac, CardiacParameters, TwelveLead};
+
+let mut cardiac = Cardiac::new(CardiacParameters {
+    hr: 80.0,
+    twelve_lead: TwelveLead { ii: 0.2, v1: -0.1, ..TwelveLead::default() },
+})?;
+cardiac.intervention(CardiacParameters {
+    hr: 90.0,
+    ..cardiac.parameters()
+})?;
+assert_eq!(cardiac.sample().twelve_lead.ii, 0.2);
+assert_eq!(cardiac.elapsed().as_millis(), 1);
+# Ok::<(), vitalsim::physiology::InputError>(())
+```
+
+## Development
+
+Install Rust 1.95 or newer with Cargo (the GUI libraries require this minimum).
+Native builds need a platform C/C++ toolchain and C standard-library development
+headers (on Debian/Ubuntu, the `build-essential` and `libc6-dev` packages).
+Reqwest's Rustls backend uses AWS-LC, which compiles native code. Errors about
+missing `stdlib.h`, `sys/types.h`, or `bits/libc-header-start.h` indicate missing
+or inaccessible development headers. Linux GUI execution will also need an
+OpenGL-capable graphical environment.
+
+```sh
+cargo build
+cargo run
+cargo test
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+```
+
+Patient and standalone-system API tests cover sample shapes, millisecond
+stepping, parameter updates, interventions, and invalid-input rejection,
+including all twelve named ECG leads. A next step is to
+implement coupled respiratory, cardiac, and circulatory dynamics, then connect
+their signals to the UI before adding validated LLM scenario updates.
+
+This project is intended for simulation and education, not clinical monitoring
+or medical decision-making. No physiological accuracy has been validated.

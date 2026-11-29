@@ -1,3 +1,3 @@
 fn main() {
-    println!("Hello, world!");
+    println!("VitalSim scaffold: UI, AI interpretation, and physiology are not yet implemented.");
 }
