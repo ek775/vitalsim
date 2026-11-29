@@ -27,6 +27,7 @@ pub struct Respiratory {
     parameters: RespiratoryParameters,
     state: RespiratoryParameters,
     elapsed: Duration,
+    graph: RespiratoryGraph,
 }
 
 impl Respiratory {
@@ -36,6 +37,7 @@ impl Respiratory {
             parameters,
             state: parameters,
             elapsed: Duration::ZERO,
+            graph: RespiratoryGraph::adult(),
         })
     }
 
@@ -45,6 +47,10 @@ impl Respiratory {
 
     pub fn elapsed(&self) -> Duration {
         self.elapsed
+    }
+
+    pub fn graph(&self) -> &RespiratoryGraph {
+        &self.graph
     }
 
     /// Refresh the latest output after advancing simulated time by 1 ms.
@@ -72,3 +78,9 @@ impl Respiratory {
 use std::time::Duration;
 
 use super::{InputError, input::nonnegative};
+pub mod graph;
+
+pub use graph::{
+    Gas, GasPressures, LungLobe, LungSide, NodeId, NodeKind, RespiratoryConnection,
+    RespiratoryGraph, RespiratoryNode, Transport,
+};

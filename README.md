@@ -8,8 +8,9 @@ and condition-change prompts into simulation parameters.
 ## Current status
 
 This is a scaffold only. The UI and AI interpreter are empty modules. The
-physiology library exposes a patient interface with configured, constant
-outputs and a one-millisecond simulation clock, but no physiological equations
+physiology library exposes a patient interface, anatomical respiratory and
+cardiac conduction graphs, configured monitor outputs, and a one-millisecond
+simulation clock, but no physiological equations
 or intervention-response models yet. The executable prints a placeholder
 message; it does not open a monitor, contact an LLM, or run the patient API.
 No credentials or LLM provider configuration are required yet.
@@ -26,7 +27,7 @@ Dependencies are declared in [Cargo.toml](./Cargo.toml):
 | `reqwest` | JSON-over-HTTPS requests to a future LLM provider, using Rustls |
 | `serde`, `serde_json` | Structured scenario parameters and JSON request/response handling |
 | `ode_solvers` | Numerical integration of physiological differential equations |
-| `petgraph` | Circulatory topology validation and directed flow ordering |
+| `petgraph` | Anatomical graph validation, reachability tests, and traversal ordering |
 | `uom` | Unit-safe physical quantities using double-precision SI units |
 | `rand`, `rand_distr` | Random events and Gaussian variability |
 | `rand_chacha` | Seeded, independent random streams for reproducible scenarios |
@@ -200,6 +201,107 @@ circulation.sample();
 let graph = circulation.graph();
 let liver = graph.find("liver").expect("liver is in the adult topology");
 assert!(graph.node(liver).unwrap().flow_l_min > 0.0);
+# Ok::<(), vitalsim::physiology::InputError>(())
+```
+
+## Respiratory graph
+
+[respiratory/graph.rs](./src/physiology/respiratory/graph.rs) exposes
+`RespiratoryGraph`, owned by `Respiratory`. Inspect it using
+`patient.respiratory().graph()` or a standalone `Respiratory::graph()`.
+Like the circulation graph, it provides `nodes()`, `connections()`,
+`find(name)`, and `node(id)` with graph-local `NodeId` values.
+
+The airway tree connects the environment through nasal and oral routes,
+pharynx, larynx, trachea, carina, main bronchi, and the five lung lobes.
+Each lobe has lumped segmental bronchi, conducting/terminal bronchioles,
+respiratory bronchioles, alveolar ducts, and an alveolar compartment.
+The right middle/lower routes branch through the bronchus intermedius.
+
+`RespiratoryNode` contains a typed `NodeKind` and optional `GasPressures`
+(oxygen and carbon dioxide partial pressures in mmHg). `LungSide` and
+`LungLobe` identify regional compartments. `RespiratoryConnection::transport`
+distinguishes:
+
+- `Airflow`: liters/second; the edge points toward alveoli, with negative
+  flow reserved for expiration over the same connection.
+- `Perfusion`: liters/minute; arterial blood enters each lobe's pulmonary
+  capillary compartment and returns to its side's venous compartment.
+- `GasExchange`: mmol/second; oxygen edges point from alveoli to blood,
+  and carbon dioxide edges point from blood to alveoli.
+
+Air and blood are distinct compartments, connected by gas diffusion rather
+than direct airflow. Every alveolar compartment has both gas-exchange edges.
+The pulmonary blood compartments are future coupling boundaries for the
+circulatory graph's left/right lung beds; **blood flow and gas state are not
+yet synchronized between graphs**.
+
+All gas pressures and transport rates start as `None`, meaning unmodeled,
+not zero. Sampling does not fabricate ventilation from RR or oxygenation
+from SpO2/ETCO2. These monitor values remain configured outputs.
+Airway resistance, lung compliance, breathing mechanics, diffusion,
+ventilation/perfusion matching, and hemoglobin binding remain future work.
+Individual bronchopulmonary segments and alveoli are lumped; exchange in
+respiratory bronchioles/ducts is represented by each lobe's alveolar unit.
+See [OpenStax's respiratory overview](https://openstax.org/books/anatomy-and-physiology-2e/pages/22-chapter-review).
+
+```rust
+use vitalsim::physiology::respiratory::{
+    LungLobe, NodeKind, Respiratory, RespiratoryParameters,
+};
+
+let respiratory = Respiratory::new(RespiratoryParameters {
+    etco2: 35.0, spo2: 98.0, rr: 16.0,
+})?;
+let graph = respiratory.graph();
+let alveoli = graph.find("right middle alveoli").unwrap();
+assert_eq!(graph.node(alveoli).unwrap().kind, NodeKind::Alveoli(LungLobe::RightMiddle));
+assert_eq!(graph.node(alveoli).unwrap().gas_pressures, None);
+# Ok::<(), vitalsim::physiology::InputError>(())
+```
+
+## Cardiac conduction graph
+
+[cardiac/graph.rs](./src/physiology/cardiac/graph.rs) exposes
+`ConductionGraph`, owned by `Cardiac`. Access it using
+`patient.cardiac().graph()` or `Cardiac::graph()`. Its inspection interface
+matches the other graphs, with an additional `conduction_order()` giving
+a topological traversal order, **not activation timestamps**.
+
+The heart's autorhythmic cells are specialized **cardiomyocytes, not neurons**.
+The normal antegrade graph includes the SA node, right/left atrial myocardium,
+Bachmann bundle, AV node, His bundle, right/left bundle branches, left
+anterior/posterior/septal fascicles, bilateral Purkinje networks, and ventricular
+and septal myocardium. Atrial propagation is lumped rather than represented as
+discrete insulated internodal tracts. Septal fascicular anatomy varies; this
+is a simplified representative topology.
+
+`ConductionNode` distinguishes pacemaker, conduction tissue, and working
+myocardium, with optional intrinsic rate and `ElectricalState` fields for
+membrane potential (mV), last activation, and refractory-until time.
+`ConductionConnection` exposes an optional propagation delay.
+All are initially unmodeled (`None`). Configured HR is not assumed to be an
+SA-node intrinsic rate; HR and the named ECG leads remain configured outputs.
+
+`petgraph` checks that the scaffold is acyclic. Tests verify SA reachability,
+atrial-to-ventricular passage through the AV node, and ordering of every edge.
+Future models must implement automaticity, conduction timing, refractoriness,
+escape rhythms, ectopy, and ECG generation. Reentry, retrograde conduction,
+autonomic innervation, and electromechanical coupling are not represented.
+See [OpenStax's cardiac electrical activity overview](https://openstax.org/books/anatomy-and-physiology-2e/pages/19-2-cardiac-muscle-and-electrical-activity).
+
+```rust
+use vitalsim::physiology::cardiac::{
+    Cardiac, CardiacParameters, NodeKind, TwelveLead,
+};
+
+let cardiac = Cardiac::new(CardiacParameters {
+    hr: 80.0, twelve_lead: TwelveLead::default(),
+})?;
+let graph = cardiac.graph();
+let sa = graph.find("sinoatrial node").unwrap();
+assert_eq!(graph.node(sa).unwrap().kind, NodeKind::Pacemaker);
+assert_eq!(graph.node(sa).unwrap().state.last_activation, None);
 # Ok::<(), vitalsim::physiology::InputError>(())
 ```
 

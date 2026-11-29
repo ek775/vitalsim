@@ -19,6 +19,7 @@ pub struct Cardiac {
     parameters: CardiacParameters,
     state: CardiacParameters,
     elapsed: Duration,
+    graph: ConductionGraph,
 }
 
 impl Cardiac {
@@ -28,6 +29,7 @@ impl Cardiac {
             parameters,
             state: parameters,
             elapsed: Duration::ZERO,
+            graph: ConductionGraph::adult(),
         })
     }
 
@@ -37,6 +39,10 @@ impl Cardiac {
 
     pub fn elapsed(&self) -> Duration {
         self.elapsed
+    }
+
+    pub fn graph(&self) -> &ConductionGraph {
+        &self.graph
     }
 
     /// Refresh the latest output after advancing simulated time by 1 ms.
@@ -65,3 +71,8 @@ pub use twelve_lead::TwelveLead;
 use std::time::Duration;
 
 use super::{InputError, input::nonnegative};
+pub mod graph;
+
+pub use graph::{
+    ConductionConnection, ConductionGraph, ConductionNode, ElectricalState, NodeId, NodeKind,
+};

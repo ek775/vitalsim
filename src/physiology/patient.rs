@@ -48,6 +48,15 @@ pub struct Patient {
 }
 
 impl Patient {
+    /// Read-only graph access keeps system sampling under patient control.
+    pub fn respiratory(&self) -> &Respiratory {
+        &self.respiratory
+    }
+
+    pub fn cardiac(&self) -> &Cardiac {
+        &self.cardiac
+    }
+
     /// Read-only access preserves synchronization with the patient's sample clock.
     pub fn circulation(&self) -> &Circulation {
         &self.circulation
@@ -258,6 +267,8 @@ mod tests {
         let mut cardiac = Cardiac::new(input.cardiac).unwrap();
         let mut circulation = Circulation::new(input.circulation).unwrap();
         let mut respiratory = Respiratory::new(input.respiratory).unwrap();
+        let cardiac_graph = cardiac.graph().clone();
+        let respiratory_graph = respiratory.graph().clone();
         assert_eq!(cardiac.elapsed(), Duration::ZERO);
         assert_eq!(circulation.elapsed(), Duration::ZERO);
         assert_eq!(respiratory.elapsed(), Duration::ZERO);
@@ -303,6 +314,8 @@ mod tests {
         assert_eq!(cardiac.elapsed(), Duration::from_millis(3));
         assert_eq!(circulation.elapsed(), Duration::from_millis(3));
         assert_eq!(respiratory.elapsed(), Duration::from_millis(3));
+        assert_eq!(cardiac.graph(), &cardiac_graph);
+        assert_eq!(respiratory.graph(), &respiratory_graph);
     }
 
     #[test]
@@ -338,5 +351,26 @@ mod tests {
         assert_eq!(cardiac, cardiac_before);
         assert_eq!(circulation, circulation_before);
         assert_eq!(respiratory, respiratory_before);
+    }
+
+    #[test]
+    fn patient_exposes_system_graphs_without_fabricating_transport_or_activation() {
+        let mut patient = Patient::new(parameters()).unwrap();
+        let respiratory_graph = patient.respiratory().graph().clone();
+        let cardiac_graph = patient.cardiac().graph().clone();
+        assert!(respiratory_graph.find("right middle alveoli").is_some());
+        assert!(cardiac_graph.find("sinoatrial node").is_some());
+        patient.sample();
+        let mut input = parameters();
+        input.respiratory.rr = 0.0;
+        input.cardiac.hr = 0.0;
+        patient.simulation_parameters(input).unwrap();
+        patient.sample();
+        assert_eq!(patient.rr, [0.0]);
+        assert_eq!(patient.hr, [0.0]);
+        assert_eq!(patient.respiratory().graph(), &respiratory_graph);
+        assert_eq!(patient.cardiac().graph(), &cardiac_graph);
+        assert_eq!(patient.respiratory().elapsed(), patient.elapsed);
+        assert_eq!(patient.cardiac().elapsed(), patient.elapsed);
     }
 }
