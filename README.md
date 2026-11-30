@@ -130,7 +130,8 @@ parameter type and exposes:
 Updates apply on the next sample; invalid inputs leave state unchanged.
 `Patient` owns and samples these three interfaces together, keeping their clocks
 synchronized and validating all systems before applying a patient-wide update.
-There is no physiological coupling or real-time scheduler yet.
+Typed coupling now carries a frozen snapshot between modules; physiological
+feedback equations and a real-time scheduler are not implemented yet.
 
 ```rust
 use vitalsim::physiology::cardiac::{Cardiac, CardiacParameters, TwelveLead};
@@ -145,6 +146,87 @@ cardiac.intervention(CardiacParameters {
 })?;
 assert_eq!(cardiac.sample().twelve_lead.ii, 0.2);
 assert_eq!(cardiac.elapsed().as_millis(), 1);
+# Ok::<(), vitalsim::physiology::InputError>(())
+```
+
+## Cardiopulmonary coupling
+
+[physiology/coupling.rs](./src/physiology/coupling.rs) defines
+`CardiopulmonaryState`. Inspect the published snapshot through
+`patient.coupling()`. Each system has an `interface` module defining concrete
+input/output types, also re-exported from the system module:
+
+| Interface | Receives | Publishes |
+| --- | --- | --- |
+| `CardiacInput` / `CardiacOutput` | Autonomic drive, ventricular loading, arterial blood gases, coronary flow | HR, optional ventricular activation and contractility, scaffold ECG |
+| `CirculationInput` / `CirculationOutput` | HR/activation, contractility, intrathoracic pressure, arterial blood gases | CO/BP, pulmonary and coronary flow, optional stroke volume/loading and mixed venous gases |
+| `RespiratoryInput` / `RespiratoryOutput` | Pulmonary perfusion, mixed venous gases, respiratory drive | Optional intrathoracic pressure and arterial gases, scaffold respiratory readings |
+
+Each system exposes `advance(dt, &input) -> Result<SystemOutput, InputError>`,
+`output()` (without stepping), and `last_input()`. `advance` validates before
+mutation; zero duration is a no-op and clock overflow is rejected.
+Legacy standalone `sample()` remains available for monitor-only sampling and
+clears `last_input()` to avoid reporting an old coupled input for a new sample.
+
+`Patient::sample()` coordinates one millisecond:
+
+1. Copy the previous snapshot and construct every system's inputs from it.
+2. Validate all inputs and clocks before advancing any module.
+3. Advance all three systems; no module reads another module's new output.
+4. Publish the next snapshot and update monitor fields from its outputs.
+
+This gives an explicit one-step lag, independent of module execution order.
+`try_sample()` exposes errors without panicking; the existing `sample()` is a
+convenience wrapper that panics if the internal snapshot/time cannot be stepped.
+Input updates remain atomic and become visible in outputs on the next tick,
+then in downstream module inputs on the following tick. Graph node IDs remain
+module-local. Circulation resolves its pulmonary and coronary boundary nodes
+once at construction and publishes their current graph flows using named
+left/right lung fields, rather than exporting those IDs.
+
+Exchanged pressures, frequencies, volumes, flows, ratios, and molar
+concentrations use `uom` double-precision types. `BloodGasState` distinguishes
+O2/CO2 content, partial pressure, hemoglobin concentration, and saturation.
+It is not inferred from SpO2 or ETCO2. No content mixing or hemoglobin-binding
+equation is implemented yet. Intrathoracic and transmural filling pressures
+may be negative; concentrations and flows cannot. Drive/saturation fractions
+must be between zero and one.
+
+**This implements the interface/coordinator stage, not a closed-loop
+physiological model.** Existing `SimulationParameters` and interventions are
+explicit scaffold monitor overrides. HR is passed to circulation, and
+pulmonary perfusion is passed to respiration, but the receivers currently
+retain those inputs without applying feedback equations. CO/BP still control
+placeholder graph flow; they are not calculated from HR. Unknown activation,
+contractility, preload/afterload, breathing pressure, blood gases, and autonomic
+drive remain `None`, not made-up normal values.
+
+The next model stage should introduce validated drivers (vascular/airway
+resistance, contractility, respiratory drive), ventricular filling/pumping,
+gas transport, and a time-dependent baroreflex. These should replace overrides
+only in an explicit modeled mode, with numerical stability and conservation
+tests before adding stochastic variability.
+
+```rust
+use uom::si::frequency::hertz;
+use vitalsim::physiology::{
+    Patient, SimulationParameters,
+    cardiac::{CardiacParameters, TwelveLead},
+    circulation::CirculationParameters,
+    respiratory::RespiratoryParameters,
+};
+
+let mut patient = Patient::new(SimulationParameters {
+    cardiac: CardiacParameters { hr: 80.0, twelve_lead: TwelveLead::default() },
+    circulation: CirculationParameters { co: 5.0, bp: [120.0, 80.0] },
+    respiratory: RespiratoryParameters { etco2: 35.0, spo2: 98.0, rr: 16.0 },
+})?;
+let previous = *patient.coupling();
+patient.try_sample()?;
+let input = patient.circulation().last_input().unwrap();
+assert_eq!(input.heart_rate, previous.cardiac.heart_rate);
+assert_eq!(input.heart_rate.get::<hertz>(), 80.0 / 60.0);
+assert_eq!(patient.coupling().elapsed.as_millis(), 1);
 # Ok::<(), vitalsim::physiology::InputError>(())
 ```
 

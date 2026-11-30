@@ -28,6 +28,7 @@ pub struct Respiratory {
     state: RespiratoryParameters,
     elapsed: Duration,
     graph: RespiratoryGraph,
+    last_input: Option<RespiratoryInput>,
 }
 
 impl Respiratory {
@@ -38,6 +39,7 @@ impl Respiratory {
             state: parameters,
             elapsed: Duration::ZERO,
             graph: RespiratoryGraph::adult(),
+            last_input: None,
         })
     }
 
@@ -55,9 +57,43 @@ impl Respiratory {
 
     /// Refresh the latest output after advancing simulated time by 1 ms.
     pub fn sample(&mut self) -> &RespiratoryParameters {
-        self.elapsed += Duration::from_millis(1);
-        self.state = self.parameters;
+        self.last_input = None;
+        self.refresh(Duration::from_millis(1));
         &self.state
+    }
+
+    fn refresh(&mut self, dt: Duration) {
+        self.elapsed += dt;
+        self.state = self.parameters;
+    }
+
+    /// Coupling entry point. Gas transport and breathing mechanics remain unmodeled.
+    pub fn advance(
+        &mut self,
+        dt: Duration,
+        input: &RespiratoryInput,
+    ) -> Result<RespiratoryOutput, InputError> {
+        input.validate()?;
+        crate::physiology::coupling::next_time(self.elapsed, dt)?;
+        if dt.is_zero() {
+            return Ok(self.output());
+        }
+        self.last_input = Some(*input);
+        self.refresh(dt);
+        Ok(self.output())
+    }
+
+    pub fn last_input(&self) -> Option<&RespiratoryInput> {
+        self.last_input.as_ref()
+    }
+
+    pub fn output(&self) -> RespiratoryOutput {
+        RespiratoryOutput {
+            elapsed: self.elapsed,
+            intrathoracic_pressure: None,
+            arterial_blood_gas: None,
+            monitor: self.state,
+        }
     }
 
     /// Validate and replace configuration; outputs change on the next sample.
@@ -79,6 +115,9 @@ use std::time::Duration;
 
 use super::{InputError, input::nonnegative};
 pub mod graph;
+pub mod interface;
+
+pub use interface::{RespiratoryInput, RespiratoryOutput};
 
 pub use graph::{
     Gas, GasPressures, LungLobe, LungSide, NodeId, NodeKind, RespiratoryConnection,
