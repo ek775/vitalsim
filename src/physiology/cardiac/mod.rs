@@ -1,10 +1,15 @@
+pub mod ecg;
 pub mod graph;
 pub mod model;
+pub mod rhythm;
+pub mod waveform;
 
 pub use graph::{
     ConductionConnection, ConductionGraph, ConductionNode, ElectricalState, NodeId, NodeKind,
 };
 pub use model::{
-    CardiacControls, CardiacModel, CardiacModelOutput, PacingParameters, Rhythm, RhythmParseError,
+    AtrialSource, CardiacControls, CardiacModel, CardiacModelOutput, PacingParameters,
     VentricularSource,
 };
+pub use rhythm::{Rhythm, RhythmParseError};
+pub use waveform::{EcgModel, EcgModelParameters};

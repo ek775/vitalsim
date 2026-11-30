@@ -2,7 +2,8 @@
 
 VitalSim is an early-stage Rust project for simulating patient physiology for
 training. It currently provides an experimental coupled cardiac, circulation,
-and respiratory library; a monitor UI and scenario interpreter are planned
+and respiratory library with an initial twelve-lead ECG forward model;
+a monitor UI and scenario interpreter are planned
 but not implemented.
 
 **The models and rhythm presets are not clinically validated. Do not use
@@ -28,7 +29,8 @@ Documentation follows the source module layout:
 
 - [Patient API and coupling](docs/physiology/patient.md)
 - [Acquisition rates and requested ECG bandwidths](docs/physiology/patient.md#acquisition-rate-and-ecg-bandwidth)
-- [Cardiac pacing and rhythm presets](docs/physiology/cardiac/model.md)
+- [Cardiac pacing and 61 rhythm/conduction presets](docs/physiology/cardiac/model.md)
+- [Cardiac electrical sources, electrodes, and twelve-lead ECG](docs/physiology/cardiac/waveform.md)
 - [Circulation model](docs/physiology/circulation/model.md)
 - [Breathing and blood gases](docs/physiology/respiratory/model.md)
 - Anatomical scaffolds: [cardiac](docs/physiology/cardiac/graph.md),

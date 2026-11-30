@@ -24,7 +24,10 @@ All are initially unmodeled (`None`).
 atrial-to-ventricular passage through the AV node, and ordering of every edge.
 The separate patient pacing model implements simplified automaticity,
 conduction timing, refractoriness, and escape rhythms without using this graph.
-Ectopy, ECG generation, reentry, and retrograde conduction are not represented.
+The [ECG forward model](waveform.md) uses spatial myocardial strands driven by
+pacing events, not this graph. Ectopy and timed retrograde activation are
+implemented in the rhythm driver; this graph still has no ectopic/reentrant
+or retrograde propagation.
 See [OpenStax's cardiac electrical activity overview](https://openstax.org/books/anatomy-and-physiology-2e/pages/19-2-cardiac-muscle-and-electrical-activity).
 
 ```rust

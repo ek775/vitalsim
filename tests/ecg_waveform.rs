@@ -1,0 +1,313 @@
+use std::{f64::consts::PI, time::Duration};
+
+use vitalsim::physiology::cardiac::{
+    EcgModel, EcgModelParameters,
+    ecg::{CurrentDipole, EcgSample, Electrode, Lead, TorsoModel},
+    waveform::{ActivationTrigger, MyocardialStrand, STRAND_SITES},
+};
+
+fn close(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() < 1e-10,
+        "expected {expected}, got {actual}"
+    );
+}
+
+fn strand_parameters() -> EcgModelParameters {
+    EcgModelParameters {
+        torso: TorsoModel::default(),
+        strands: vec![MyocardialStrand {
+            trigger: ActivationTrigger::Ventricular,
+            start_m: [0.0, 0.0, 0.0],
+            end_m: [0.04, 0.0, 0.0],
+            activation_delay_ms: 10.0,
+            conduction_velocity_m_s: 1.0,
+            cross_section_m2: 0.001,
+            intracellular_conductivity_s_m: 0.2,
+            action_potential_amplitude_mv: 110.0,
+            upstroke_ms: 2.0,
+            proximal_apd_ms: 300.0,
+            distal_apd_ms: 200.0,
+            repolarization_ms: 80.0,
+        }],
+    }
+}
+
+#[test]
+fn ten_electrode_potentials_produce_standard_leads_and_reject_common_mode() {
+    let potentials = [1.0, 3.0, 5.0, 100.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0];
+    let sample = EcgSample::from_electrodes(Duration::ZERO, potentials).unwrap();
+    let expected = [
+        2.0, 4.0, 2.0, -3.0, 0.0, 3.0, -6.0, -5.0, -4.0, -3.0, -2.0, -1.0,
+    ];
+    for (actual, expected) in sample.leads_mv.into_iter().zip(expected) {
+        close(actual, expected);
+    }
+    let shifted =
+        EcgSample::from_electrodes(Duration::ZERO, potentials.map(|value| value + 7.25)).unwrap();
+    for lead in Lead::ALL {
+        close(
+            sample.leads_mv[lead as usize],
+            shifted.leads_mv[lead as usize],
+        );
+    }
+    close(
+        sample.leads_mv[Lead::II as usize],
+        sample.leads_mv[Lead::I as usize] + sample.leads_mv[Lead::III as usize],
+    );
+    close(
+        sample.leads_mv[Lead::Avr as usize]
+            + sample.leads_mv[Lead::Avl as usize]
+            + sample.leads_mv[Lead::Avf as usize],
+        0.0,
+    );
+}
+
+#[test]
+fn forward_dipole_solution_has_correct_units_polarity_distance_and_conductivity() {
+    let mut torso = TorsoModel {
+        electrodes_m: [[1.0, 0.0, 0.0]; 10],
+        ..TorsoModel::default()
+    };
+    torso.electrodes_m[Electrode::La as usize] = [-1.0, 0.0, 0.0];
+    torso.electrodes_m[Electrode::Ll as usize] = [0.0, 1.0, 0.0];
+    torso.electrodes_m[Electrode::Rl as usize] = [2.0, 0.0, 0.0];
+    let source = CurrentDipole {
+        position_m: [0.0; 3],
+        moment_a_m: [0.001, 0.0, 0.0],
+    };
+    let sample = torso.capture(Duration::ZERO, &[source]).unwrap();
+    let expected_mv = 1_000.0 * 0.001 / (4.0 * PI * 0.2);
+    close(sample.electrodes_mv[Electrode::Ra as usize], expected_mv);
+    close(sample.electrodes_mv[Electrode::La as usize], -expected_mv);
+    close(sample.electrodes_mv[Electrode::Ll as usize], 0.0);
+    close(
+        sample.electrodes_mv[Electrode::Rl as usize],
+        expected_mv / 4.0,
+    );
+    torso.conductivity_s_m *= 2.0;
+    let attenuated = torso.capture(Duration::ZERO, &[source]).unwrap();
+    close(attenuated.electrodes_mv[0], expected_mv / 2.0);
+}
+
+#[test]
+fn distributed_sources_superpose_and_are_invariant_to_coordinate_translation() {
+    let torso = TorsoModel::default();
+    let a = CurrentDipole {
+        position_m: [0.0; 3],
+        moment_a_m: [0.001, 0.0, 0.0],
+    };
+    let b = CurrentDipole {
+        position_m: [0.02, 0.01, 0.0],
+        moment_a_m: [0.0, 0.002, 0.001],
+    };
+    let first = torso.capture(Duration::ZERO, &[a]).unwrap();
+    let second = torso.capture(Duration::ZERO, &[b]).unwrap();
+    let combined = torso.capture(Duration::ZERO, &[a, b]).unwrap();
+    for lead in Lead::ALL {
+        let index = lead as usize;
+        close(
+            combined.leads_mv[index],
+            first.leads_mv[index] + second.leads_mv[index],
+        );
+    }
+    let translate = |point: [f64; 3]| [point[0] + 1.0, point[1] - 2.0, point[2] + 0.5];
+    let moved = TorsoModel {
+        electrodes_m: torso.electrodes_m.map(translate),
+        ..torso
+    }
+    .capture(
+        Duration::ZERO,
+        &[a, b].map(|source| CurrentDipole {
+            position_m: translate(source.position_m),
+            ..source
+        }),
+    )
+    .unwrap();
+    for (actual, expected) in moved.leads_mv.into_iter().zip(combined.leads_mv) {
+        close(actual, expected);
+    }
+}
+
+#[test]
+fn electrode_misplacement_and_cable_reversal_change_only_the_expected_leads() {
+    let torso = TorsoModel::default();
+    let source = CurrentDipole {
+        position_m: [0.0; 3],
+        moment_a_m: [0.001, 0.002, 0.001],
+    };
+    let reference = torso.capture(Duration::ZERO, &[source]).unwrap();
+    let mut misplaced = torso;
+    misplaced.electrodes_m[Electrode::V2 as usize][1] -= 0.04;
+    let altered = misplaced.capture(Duration::ZERO, &[source]).unwrap();
+    for lead in Lead::ALL {
+        if lead != Lead::V2 {
+            close(
+                altered.leads_mv[lead as usize],
+                reference.leads_mv[lead as usize],
+            );
+        }
+    }
+    assert!(
+        (altered.leads_mv[Lead::V2 as usize] - reference.leads_mv[Lead::V2 as usize]).abs() > 0.001
+    );
+    let mut reversed = torso;
+    reversed
+        .electrodes_m
+        .swap(Electrode::Ra as usize, Electrode::La as usize);
+    let reversed = reversed.capture(Duration::ZERO, &[source]).unwrap();
+    close(
+        reversed.leads_mv[Lead::I as usize],
+        -reference.leads_mv[Lead::I as usize],
+    );
+    close(
+        reversed.leads_mv[Lead::II as usize],
+        reference.leads_mv[Lead::III as usize],
+    );
+    close(
+        reversed.leads_mv[Lead::Avr as usize],
+        reference.leads_mv[Lead::Avl as usize],
+    );
+    for lead in [Lead::V1, Lead::V2, Lead::V3, Lead::V4, Lead::V5, Lead::V6] {
+        close(
+            reversed.leads_mv[lead as usize],
+            reference.leads_mv[lead as usize],
+        );
+    }
+    let mut moved_rl = torso;
+    moved_rl.electrodes_m[Electrode::Rl as usize] = [-0.20, 0.5, 0.05];
+    let moved_rl = moved_rl.capture(Duration::ZERO, &[source]).unwrap();
+    assert_ne!(
+        moved_rl.electrodes_mv[Electrode::Rl as usize],
+        reference.electrodes_mv[Electrode::Rl as usize]
+    );
+    assert_eq!(moved_rl.leads_mv, reference.leads_mv);
+}
+
+#[test]
+fn membrane_gradients_generate_depolarization_and_repolarization_not_plateau_voltage() {
+    let mut model = EcgModel::new(strand_parameters()).unwrap();
+    for tick in 1..=400 {
+        let sample = model.advance(false, tick == 1).unwrap();
+        if tick <= 11 || tick == 100 || tick == 400 {
+            assert!(
+                sample.leads_mv.iter().all(|value| *value == 0.0),
+                "{tick}: {sample:?}"
+            );
+        }
+        if tick == 25 || tick == 220 {
+            assert!(
+                sample.leads_mv[Lead::I as usize] > 0.0,
+                "{tick}: {sample:?}"
+            );
+            assert!(
+                model
+                    .sources()
+                    .iter()
+                    .map(|source| source.moment_a_m[0])
+                    .sum::<f64>()
+                    > 0.0
+            );
+        }
+    }
+    for site in 0..STRAND_SITES {
+        assert_eq!(
+            model.last_activations()[0][site],
+            Some(Duration::from_millis(11 + site as u64 * 5))
+        );
+    }
+}
+
+#[test]
+fn conduction_speed_controls_spatial_arrival_and_refractory_stimuli_do_not_reset_the_ap() {
+    let mut fast = EcgModel::new(strand_parameters()).unwrap();
+    let mut slow_parameters = strand_parameters();
+    slow_parameters.strands[0].conduction_velocity_m_s = 0.5;
+    let mut slow = EcgModel::new(slow_parameters).unwrap();
+    for tick in 1..=100 {
+        fast.advance(false, tick == 1).unwrap();
+        slow.advance(false, tick == 1).unwrap();
+    }
+    assert_eq!(
+        fast.last_activations()[0][8],
+        Some(Duration::from_millis(51))
+    );
+    assert_eq!(
+        slow.last_activations()[0][8],
+        Some(Duration::from_millis(91))
+    );
+    let mut no_stimulus = fast.clone();
+    for tick in 101..=400 {
+        let actual = fast.advance(false, tick == 201).unwrap();
+        let expected = no_stimulus.advance(false, false).unwrap();
+        assert_eq!(actual, expected);
+    }
+    fast.advance(false, true).unwrap();
+    for _ in 0..60 {
+        fast.advance(false, false).unwrap();
+    }
+    assert_eq!(
+        fast.last_activations()[0][0],
+        Some(Duration::from_millis(411))
+    );
+    assert_eq!(
+        fast.last_activations()[0][8],
+        Some(Duration::from_millis(451))
+    );
+}
+
+#[test]
+fn geometry_and_source_errors_are_explicit_and_updates_are_atomic() {
+    let source = CurrentDipole {
+        position_m: [0.0; 3],
+        moment_a_m: [0.001, 0.0, 0.0],
+    };
+    let mut torso = TorsoModel::default();
+    torso.electrodes_m[0] = source.position_m;
+    assert!(torso.capture(Duration::ZERO, &[source]).is_err());
+    assert!(EcgSample::from_electrodes(Duration::ZERO, [f64::NAN; 10]).is_err());
+    for value in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let mut parameters = strand_parameters();
+        parameters.strands[0].conduction_velocity_m_s = value;
+        assert!(EcgModel::new(parameters).is_err());
+        let torso = TorsoModel {
+            conductivity_s_m: value,
+            ..TorsoModel::default()
+        };
+        assert!(torso.capture(Duration::ZERO, &[source]).is_err());
+    }
+    let mut parameters = strand_parameters();
+    parameters.strands[0].end_m = parameters.strands[0].start_m;
+    assert!(EcgModel::new(parameters).is_err());
+    let mut parameters = strand_parameters();
+    parameters.strands[0].distal_apd_ms = 80.0;
+    assert!(EcgModel::new(parameters).is_err());
+    let mut parameters = strand_parameters();
+    parameters.strands[0].activation_delay_ms = 1_001.0;
+    assert!(EcgModel::new(parameters).is_err());
+
+    let mut model = EcgModel::new(strand_parameters()).unwrap();
+    for tick in 1..=25 {
+        model.advance(false, tick == 1).unwrap();
+    }
+    let before = model.clone();
+    let mut invalid = TorsoModel::default();
+    invalid.electrodes_m[0][0] = f64::NAN;
+    assert!(model.set_torso(invalid).is_err());
+    assert_eq!(model, before);
+    let mut moved = TorsoModel::default();
+    moved.electrodes_m[Electrode::V1 as usize][0] -= 0.05;
+    model.set_torso(moved).unwrap();
+    assert_ne!(model.output(), before.output());
+    assert_eq!(model.last_activations(), before.last_activations());
+
+    let mut parameters = strand_parameters();
+    parameters.strands[0].cross_section_m2 = 1e307;
+    let mut model = EcgModel::new(parameters).unwrap();
+    for tick in 1..=11 {
+        model.advance(false, tick == 1).unwrap();
+    }
+    let before = model.clone();
+    assert!(model.advance(false, false).is_err());
+    assert_eq!(model, before);
+}

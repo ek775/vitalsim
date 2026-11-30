@@ -4,7 +4,11 @@ use std::time::Duration;
 use super::{
     InputError,
     acquisition::{EcgAcquisitionParameters, PatientAcquisition},
-    cardiac::{CardiacControls, CardiacModel, CardiacModelOutput, PacingParameters, Rhythm},
+    cardiac::{
+        CardiacControls, CardiacModel, CardiacModelOutput, EcgModel, EcgModelParameters,
+        PacingParameters, Rhythm,
+        ecg::{EcgSample, TorsoModel},
+    },
     circulation::{
         CirculationModel, CirculationModelOutput, HemodynamicParameters, HemodynamicState,
     },
@@ -87,6 +91,7 @@ pub struct PatientControls {
 pub struct PatientOutput {
     pub elapsed: Duration,
     pub cardiac: CardiacModelOutput,
+    pub ecg: EcgSample,
     pub circulation: CirculationModelOutput,
     pub respiratory: RespiratoryModelOutput,
     pub autonomic: CardiacControls,
@@ -95,6 +100,7 @@ pub struct PatientOutput {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Patient {
     cardiac: CardiacModel,
+    ecg: EcgModel,
     circulation: CirculationModel,
     respiratory: RespiratoryModel,
     controls: PatientControls,
@@ -107,6 +113,16 @@ impl Patient {
         parameters: PatientParameters,
         controls: PatientControls,
     ) -> Result<Self, InputError> {
+        Self::new_with_ecg(parameters, controls, EcgModelParameters::default())
+    }
+
+    /// Construct with explicit myocardial strands and electrode geometry.
+    #[tracing::instrument(name = "patient.new_with_ecg", skip_all, err(level = "WARN"))]
+    pub fn new_with_ecg(
+        parameters: PatientParameters,
+        controls: PatientControls,
+        ecg_parameters: EcgModelParameters,
+    ) -> Result<Self, InputError> {
         let total = parameters.circulation_initial.arterial_volume_l
             + parameters.circulation_initial.venous_volume_l;
         nonnegative("total_blood_volume_l", total)?;
@@ -116,6 +132,7 @@ impl Patient {
             });
         }
         let cardiac = CardiacModel::new(parameters.cardiac)?;
+        let ecg = EcgModel::new(ecg_parameters)?;
         let circulation =
             CirculationModel::new(parameters.circulation, parameters.circulation_initial)?;
         let respiratory =
@@ -124,6 +141,7 @@ impl Patient {
         tracing::info!("Patient initialized");
         Ok(Self {
             cardiac,
+            ecg,
             circulation,
             respiratory,
             controls,
@@ -135,6 +153,7 @@ impl Patient {
         PatientOutput {
             elapsed: self.cardiac.output().elapsed,
             cardiac: self.cardiac.output(),
+            ecg: self.ecg.output(),
             circulation: self.circulation.output(),
             respiratory: self.respiratory.output(),
             autonomic: self.autonomic,
@@ -146,6 +165,17 @@ impl Patient {
     }
     pub fn cardiac(&self) -> &CardiacModel {
         &self.cardiac
+    }
+    pub fn ecg(&self) -> &EcgModel {
+        &self.ecg
+    }
+
+    /// Change the idealized capture geometry without resetting cardiac excitation.
+    #[tracing::instrument(name = "patient.ecg_torso", skip_all, err(level = "WARN"))]
+    pub fn set_ecg_torso(&mut self, torso: TorsoModel) -> Result<(), InputError> {
+        self.ecg.set_torso(torso)?;
+        tracing::info!("Patient ECG capture geometry updated");
+        Ok(())
     }
     pub fn circulation(&self) -> &CirculationModel {
         &self.circulation
@@ -272,7 +302,8 @@ impl Patient {
             self.controls.autonomic
         };
         let cardiac = self.cardiac.advance(self.autonomic)?;
-        let circulation = self.circulation.advance(cardiac.ventricular_activation)?;
+        self.ecg.advance_cardiac(cardiac)?;
+        let circulation = self.circulation.advance(cardiac.effective_ejection)?;
         self.respiratory.advance(
             dt,
             &self

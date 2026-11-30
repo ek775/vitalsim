@@ -1,6 +1,6 @@
 //! Acquisition cadence and requested ECG bandwidth, independent of solver timing.
 //!
-//! Bandwidths are metadata only: physiological snapshots are not ECG waveforms.
+//! Bandwidths are metadata only; included ECG voltages are raw and unfiltered.
 use std::time::Duration;
 
 use super::{InputError, PatientOutput, input::nonnegative};

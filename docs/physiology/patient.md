@@ -15,8 +15,10 @@ initial conditions, and external controls.
   `set_hemodynamic_parameters()` changes vascular properties and stroke volume
   without changing stored blood volumes. Invalid changes leave state unchanged.
 - `output()` gives the latest snapshot. Its `cardiac`, `circulation`, and
-  `respiratory` fields contain events, pressure and flow, and gases. These are
-  model outputs, not ECG, ETCO2, or pulse-oximeter sensor waveforms.
+  `respiratory` fields contain events, pressure and flow, and gases.
+  `ecg` contains experimental, unfiltered electrode potentials and twelve-lead
+  voltages from the [cardiac forward model](cardiac/waveform.md). ETCO2 and
+  pulse-oximeter sensor waveforms are not implemented.
 
 Parameters use explicit suffixes for units; rates, volumes, pressures and
 concentrations are finite and nonnegative, compliances/resistances are positive,
@@ -114,12 +116,12 @@ assert_eq!(settings.sample_period()?.as_millis(), 8);
 # Ok::<(), vitalsim::physiology::InputError>(())
 ```
 
-**Bandwidth is requested metadata only.** There is no ECG voltage signal to
-filter or downsample: these are physiological snapshots, not diagnostic
-12-lead ECGs or archived rhythm waveforms. No frequency response, anti-alias
-filter, lead generation, or device-specific transfer function is implemented.
-A future waveform acquisition pipeline must implement appropriate filtering
-before decimation; reducing snapshot cadence alone is not anti-alias filtering.
+**Bandwidth is requested metadata only.** The snapshot includes raw,
+experimental twelve-lead ECG voltages, but no frequency response, anti-alias
+filter or device-specific transfer function is implemented. An instrument
+acquisition pipeline must filter before decimation; reducing snapshot cadence
+alone is not anti-alias filtering and does not produce a validated diagnostic
+ECG or device archive.
 
 ## Cardiopulmonary coupling
 
@@ -127,8 +129,10 @@ The modeled patient advances in this order on every 1 ms step:
 
 1. The optional baroreflex reads the previous arterial pressure and relaxes
    autonomic drive toward pressure-dependent targets.
-2. The SA/AV model advances, using that drive. Each ventricular activation
-   triggers ejection from the venous into the arterial reservoir.
+2. The SA/AV model advances, using that drive. Its activations drive the
+   myocardial ECG sources. `effective_ejection` triggers ejection from the
+   venous into the arterial reservoir; electrical activity alone does not
+   create a pulse in PEA, pulseless VT, VF or ventricular flutter presets.
 3. Pressure-driven systemic flow transfers blood back to the venous reservoir,
    conserving total circulating volume. The current average systemic outflow
    supplies the respiratory model's pulmonary flow.
@@ -151,6 +155,7 @@ systemic outflow, not a separate right-heart/pulmonary circuit; stroke volume
 does not respond to loading or contractility; and the blood-gas reservoir is
 well mixed rather than separate arterial and venous volumes. Blood gases do not
 feed back into cardiac function or respiratory drive. The optional baroreflex
-only controls SA rate, not vascular resistance or contractility. There is no
-ECG or sensor model, and the anatomical graphs are not driven by this model.
-Results are not clinically validated.
+only controls SA rate, not vascular resistance or contractility. The ECG is an
+idealized forward model, not an instrument/sensor simulation, and the
+anatomical graphs are not driven by this model. Results are not clinically
+validated.

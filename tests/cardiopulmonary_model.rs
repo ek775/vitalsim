@@ -1,7 +1,10 @@
 use vitalsim::physiology::{
     BaroreflexParameters, Patient, PatientControls, PatientParameters, RespiratoryControls,
     acquisition::{EcgAcquisitionParameters, EcgDevice, EcgMode},
-    cardiac::{CardiacControls, CardiacModel, Rhythm, VentricularSource},
+    cardiac::{
+        CardiacControls, CardiacModel, EcgModelParameters, Rhythm, VentricularSource,
+        ecg::TorsoModel,
+    },
     circulation::{CirculationModel, HemodynamicParameters, HemodynamicState},
     respiratory::{GasModelParameters, GasModelState},
 };
@@ -142,7 +145,7 @@ fn instructor_rhythm_names_parse_without_falling_back() {
         "complete-av-block".parse::<Rhythm>().unwrap(),
         Rhythm::CompleteAvBlock
     );
-    assert!("ventricular fibrillation".parse::<Rhythm>().is_err());
+    assert!("invented arrhythmia".parse::<Rhythm>().is_err());
     assert!("".parse::<Rhythm>().is_err());
 }
 
@@ -314,6 +317,100 @@ fn numerical_error_in_circulation_does_not_partially_advance_patient() {
 }
 
 #[test]
+fn patient_waveforms_follow_pacing_events_and_decay_after_arrest() {
+    for rhythm in [
+        Rhythm::NormalSinus,
+        Rhythm::JunctionalEscape,
+        Rhythm::Asystole,
+    ] {
+        let mut patient = Patient::new(parameters(rhythm), controls()).unwrap();
+        let mut nonzero_samples = 0;
+        for _ in 0..2_000 {
+            let output = patient.try_sample().unwrap();
+            assert_eq!(output.ecg.elapsed, output.elapsed);
+            if output.ecg.leads_mv.iter().any(|value| value.abs() > 1e-6) {
+                nonzero_samples += 1;
+            }
+        }
+        assert_eq!(nonzero_samples > 0, rhythm != Rhythm::Asystole);
+        let activations = patient.ecg().last_activations();
+        assert_eq!(activations[0][0].is_some(), rhythm == Rhythm::NormalSinus);
+        assert_eq!(activations[2][0].is_some(), rhythm != Rhythm::Asystole);
+        patient.set_rhythm(Rhythm::Asystole).unwrap();
+        for _ in 0..600 {
+            patient.try_sample().unwrap();
+        }
+        assert!(
+            patient
+                .output()
+                .ecg
+                .leads_mv
+                .iter()
+                .all(|value| *value == 0.0)
+        );
+    }
+}
+
+#[test]
+fn ecg_capture_changes_and_failed_acquisition_preserve_patient_state() {
+    let mut patient = Patient::new(parameters(Rhythm::NormalSinus), controls()).unwrap();
+    let before = patient.clone();
+    let torso = TorsoModel {
+        conductivity_s_m: -1.0,
+        ..TorsoModel::default()
+    };
+    assert!(patient.set_ecg_torso(torso).is_err());
+    assert_eq!(patient, before);
+
+    let mut ecg = EcgModelParameters::default();
+    ecg.strands.truncate(1);
+    ecg.strands[0].cross_section_m2 = 1e307;
+    let mut patient =
+        Patient::new_with_ecg(parameters(Rhythm::NormalSinus), controls(), ecg).unwrap();
+    for _ in 0..795 {
+        patient.try_sample().unwrap();
+    }
+    let before = patient.clone();
+    let acquisition =
+        EcgAcquisitionParameters::for_device(EcgDevice::Lifepak35, EcgMode::ArchivedRhythm);
+    assert!(patient.try_acquire(acquisition).is_err());
+    assert_eq!(patient, before);
+}
+
+#[test]
+fn pulseless_presets_do_not_convert_electrical_activity_into_ejection() {
+    for rhythm in [
+        Rhythm::PulselessElectricalActivity,
+        Rhythm::PulselessVentricularTachycardia,
+        Rhythm::VentricularFibrillation,
+        Rhythm::FineVentricularFibrillation,
+        Rhythm::VentricularFlutter,
+    ] {
+        let mut patient = Patient::new(parameters(rhythm), controls()).unwrap();
+        let mut energy = 0.0;
+        for _ in 0..2_500 {
+            let output = patient.try_sample().unwrap();
+            assert!(!output.cardiac.effective_ejection);
+            assert_eq!(output.circulation.ejected_volume_l, 0.0);
+            assert_eq!(output.circulation.cardiac_output_l_min, None);
+            energy += output
+                .ecg
+                .leads_mv
+                .iter()
+                .map(|value| value * value)
+                .sum::<f64>();
+        }
+        assert!(energy > 0.0, "{rhythm:?}");
+        if matches!(
+            rhythm,
+            Rhythm::PulselessElectricalActivity | Rhythm::PulselessVentricularTachycardia
+        ) {
+            assert!(patient.output().cardiac.ventricular_activations > 0);
+        }
+    }
+}
+
+#[test]
 fn ejection_is_limited_by_the_available_venous_volume() {
     let mut p = parameters(Rhythm::NormalSinus);
     p.circulation.stroke_volume_l = 10.0;
@@ -397,6 +494,29 @@ fn acquisition_rejects_invalid_rates_and_bands_without_advancing() {
     let before = patient.clone();
     assert!(patient.try_acquire(valid).is_err());
     assert_eq!(patient, before);
+}
+
+#[test]
+fn arrhythmia_waveforms_are_independent_of_acquisition_cadence() {
+    let acquisition =
+        EcgAcquisitionParameters::for_device(EcgDevice::Lifepak35, EcgMode::ArchivedRhythm);
+    for rhythm in [
+        Rhythm::AtrialFibrillationRapid,
+        Rhythm::VentricularFibrillation,
+        Rhythm::TorsadesDePointes,
+        Rhythm::VentricularBigeminy,
+    ] {
+        let mut patient = Patient::new(parameters(rhythm), controls()).unwrap();
+        let mut reference = patient.clone();
+        for _ in 0..250 {
+            let acquired = patient.try_acquire(acquisition).unwrap();
+            for _ in 0..8 {
+                reference.try_sample().unwrap();
+            }
+            assert_eq!(acquired.output, reference.output());
+        }
+        assert_eq!(patient, reference);
+    }
 }
 
 #[test]
