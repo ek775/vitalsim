@@ -66,6 +66,61 @@ assert_eq!(sample.elapsed.as_millis(), 1);
 # Ok::<(), vitalsim::physiology::InputError>(())
 ```
 
+## Acquisition rate and ECG bandwidth
+
+The existing `try_sample()` / `sample()` API advances **1 ms per call (1,000 Hz
+in simulated time)**. This is the numerical integration cadence, not a device
+ECG sampling specification or a wall-clock scheduler. It remains unchanged.
+
+`Patient::try_acquire(parameters)` instead advances 2, 4, or 8 internal steps
+and publishes one snapshot at 500, 250, or 125 Hz, respectively. All internal
+physiology updates still run at 1,000 Hz. An invalid configuration or failed
+internal step leaves the entire patient unchanged. The returned
+`PatientAcquisition` includes the settings, final snapshot, and counts of atrial
+and ventricular activations over the acquisition interval so that events
+between acquisition boundaries are not lost. The snapshot itself is identical
+to `output()`; its event flags, source, ejected volume and instantaneous flow
+still describe only the final 1 ms step.
+
+The following presets encode the supplied device comparison, **not independently
+verified manufacturer specifications or clinically validated device emulation**:
+
+| `EcgMode` | LIFEPAK 35 rate / band | ZOLL rate / band |
+| --- | --- | --- |
+| `Diagnostic` | 500 Hz / 0.05-150 Hz | 500 Hz / 0.05-150 Hz |
+| `DiagnosticFiltered` | 500 Hz / 0.05-40 Hz | 500 Hz / 0.05-40 Hz |
+| `ArchivedRhythm` | 125 Hz / 0.5-40 Hz | 250 Hz / 0.67-40 Hz |
+| `ArchivedRhythmLimited` | 125 Hz / 1.0-30 Hz | 250 Hz / 0.67-20 Hz |
+| `Pads` | 125 Hz / 2.5-30 Hz | 250 Hz / 0.67-20 Hz |
+
+Rhythm/pads presets pair the listed stored-waveform cadence with the requested
+monitoring/pads band; they do not assert the device's internal ADC rate. ZOLL
+defaults to the 250 Hz archive variant; set `sample_rate_hz = 500` for a 500 Hz
+variant, and `high_cutoff_hz = 40.0` for the wider pads band. Settings are
+independently editable and validated on acquisition: the rate must be
+125/250/500 Hz, and finite cutoffs must satisfy
+`0 < low_cutoff_hz < high_cutoff_hz < sample_rate_hz / 2`.
+For example, a 150 Hz diagnostic band cannot be represented at 125 or 250 Hz.
+
+```rust
+use vitalsim::physiology::acquisition::{
+    EcgAcquisitionParameters, EcgDevice, EcgMode,
+};
+
+let settings =
+    EcgAcquisitionParameters::for_device(EcgDevice::Lifepak35, EcgMode::ArchivedRhythm);
+assert_eq!(settings.sample_period()?.as_millis(), 8);
+// With a configured Patient: let acquired = patient.try_acquire(settings)?;
+# Ok::<(), vitalsim::physiology::InputError>(())
+```
+
+**Bandwidth is requested metadata only.** There is no ECG voltage signal to
+filter or downsample: these are physiological snapshots, not diagnostic
+12-lead ECGs or archived rhythm waveforms. No frequency response, anti-alias
+filter, lead generation, or device-specific transfer function is implemented.
+A future waveform acquisition pipeline must implement appropriate filtering
+before decimation; reducing snapshot cadence alone is not anti-alias filtering.
+
 ## Cardiopulmonary coupling
 
 The modeled patient advances in this order on every 1 ms step:

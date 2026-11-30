@@ -27,6 +27,7 @@ dependencies and additional checks.
 Documentation follows the source module layout:
 
 - [Patient API and coupling](docs/physiology/patient.md)
+- [Acquisition rates and requested ECG bandwidths](docs/physiology/patient.md#acquisition-rate-and-ecg-bandwidth)
 - [Cardiac pacing and rhythm presets](docs/physiology/cardiac/model.md)
 - [Circulation model](docs/physiology/circulation/model.md)
 - [Breathing and blood gases](docs/physiology/respiratory/model.md)

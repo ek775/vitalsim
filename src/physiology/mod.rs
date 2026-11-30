@@ -1,3 +1,4 @@
+pub mod acquisition;
 pub mod cardiac;
 pub mod circulation;
 pub mod coupling;

@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use super::{
     InputError,
+    acquisition::{EcgAcquisitionParameters, PatientAcquisition},
     cardiac::{CardiacControls, CardiacModel, CardiacModelOutput, PacingParameters, Rhythm},
     circulation::{
         CirculationModel, CirculationModelOutput, HemodynamicParameters, HemodynamicState,
@@ -212,6 +213,36 @@ impl Patient {
     pub fn sample(&mut self) -> PatientOutput {
         self.try_sample()
             .expect("patient state and simulation time must remain valid")
+    }
+
+    /// Acquire a snapshot at 125, 250, or 500 Hz without changing the 1 ms solver.
+    /// Bandwidth is metadata, not filtering. Errors leave the patient unchanged.
+    #[tracing::instrument(
+        name = "patient.try_acquire",
+        level = "trace",
+        skip_all,
+        fields(sample_rate_hz = parameters.sample_rate_hz),
+        err(level = "WARN")
+    )]
+    pub fn try_acquire(
+        &mut self,
+        parameters: EcgAcquisitionParameters,
+    ) -> Result<PatientAcquisition, InputError> {
+        let period = parameters.sample_period()?;
+        let before = self.output().cardiac;
+        let mut next = self.clone();
+        for _ in 0..period.as_millis() {
+            next.step()?;
+        }
+        let output = next.output();
+        *self = next;
+        Ok(PatientAcquisition {
+            parameters,
+            output,
+            atrial_activations: output.cardiac.atrial_activations - before.atrial_activations,
+            ventricular_activations: output.cardiac.ventricular_activations
+                - before.ventricular_activations,
+        })
     }
 
     fn step(&mut self) -> Result<(), InputError> {

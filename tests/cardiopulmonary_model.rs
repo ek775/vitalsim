@@ -1,5 +1,6 @@
 use vitalsim::physiology::{
     BaroreflexParameters, Patient, PatientControls, PatientParameters, RespiratoryControls,
+    acquisition::{EcgAcquisitionParameters, EcgDevice, EcgMode},
     cardiac::{CardiacControls, CardiacModel, Rhythm, VentricularSource},
     circulation::{CirculationModel, HemodynamicParameters, HemodynamicState},
     respiratory::{GasModelParameters, GasModelState},
@@ -321,6 +322,115 @@ fn ejection_is_limited_by_the_available_venous_volume() {
     assert_eq!(output.venous_volume_l, 0.0);
     assert!(output.ejected_volume_l > 3.2);
     assert!((output.arterial_volume_l + output.venous_volume_l - 5.0).abs() < 1e-12);
+}
+
+#[test]
+fn acquisition_cadences_preserve_solver_state_and_inter_sample_events() {
+    for rate in [125, 250, 500] {
+        let mut p = parameters(Rhythm::NormalSinus);
+        p.cardiac.av_delay_ms = 150.25;
+        let mut patient = Patient::new(p, controls()).unwrap();
+        let mut reference = patient.clone();
+        let mut acquisition =
+            EcgAcquisitionParameters::for_device(EcgDevice::Lifepak35, EcgMode::ArchivedRhythm);
+        acquisition.sample_rate_hz = rate;
+        let mut atrial = 0;
+        let mut ventricular = 0;
+        let mut between_boundaries = false;
+        for sample in 1..=rate * 2 {
+            let acquired = patient.try_acquire(acquisition).unwrap();
+            for _ in 0..1_000 / rate {
+                reference.try_sample().unwrap();
+            }
+            assert_eq!(acquired.parameters, acquisition);
+            assert_eq!(acquired.output, reference.output());
+            assert_eq!(
+                acquired.output.elapsed.as_millis(),
+                u128::from(sample * (1_000 / rate))
+            );
+            atrial += acquired.atrial_activations;
+            ventricular += acquired.ventricular_activations;
+            between_boundaries |= acquired.ventricular_activations > 0
+                && !acquired.output.cardiac.ventricular_activation;
+        }
+        assert_eq!(patient, reference);
+        assert_eq!(atrial, patient.output().cardiac.atrial_activations);
+        assert_eq!(
+            ventricular,
+            patient.output().cardiac.ventricular_activations
+        );
+        assert!(between_boundaries);
+        assert_eq!(patient.output().elapsed.as_secs(), 2);
+    }
+}
+
+#[test]
+fn acquisition_rejects_invalid_rates_and_bands_without_advancing() {
+    let mut patient = Patient::new(parameters(Rhythm::NormalSinus), controls()).unwrap();
+    let before = patient.clone();
+    let valid = EcgAcquisitionParameters::for_device(EcgDevice::Zoll, EcgMode::ArchivedRhythm);
+    for rate in [0, 100, 333, 1_000, u32::MAX] {
+        let mut invalid = valid;
+        invalid.sample_rate_hz = rate;
+        assert!(patient.try_acquire(invalid).is_err());
+        assert_eq!(patient, before);
+    }
+    for (low, high) in [
+        (f64::NAN, 40.0),
+        (0.5, f64::INFINITY),
+        (0.0, 40.0),
+        (-0.5, 40.0),
+        (40.0, 40.0),
+        (50.0, 40.0),
+        (0.5, 125.0),
+        (0.05, 150.0),
+    ] {
+        let mut invalid = valid;
+        invalid.low_cutoff_hz = low;
+        invalid.high_cutoff_hz = high;
+        assert!(patient.try_acquire(invalid).is_err());
+        assert_eq!(patient, before);
+    }
+    let mut p = parameters(Rhythm::NormalSinus);
+    p.circulation.systemic_resistance_mmhg_min_l = 1e-320;
+    let mut patient = Patient::new(p, controls()).unwrap();
+    let before = patient.clone();
+    assert!(patient.try_acquire(valid).is_err());
+    assert_eq!(patient, before);
+}
+
+#[test]
+fn device_acquisition_modes_support_diagnostic_and_archive_variants() {
+    for device in [EcgDevice::Lifepak35, EcgDevice::Zoll] {
+        for mode in [
+            EcgMode::Diagnostic,
+            EcgMode::DiagnosticFiltered,
+            EcgMode::ArchivedRhythm,
+            EcgMode::ArchivedRhythmLimited,
+            EcgMode::Pads,
+        ] {
+            let mut patient = Patient::new(parameters(Rhythm::NormalSinus), controls()).unwrap();
+            let acquisition = EcgAcquisitionParameters::for_device(device, mode);
+            let acquired = patient.try_acquire(acquisition).unwrap();
+            assert_eq!(
+                acquired.output.elapsed,
+                acquisition.sample_period().unwrap()
+            );
+        }
+    }
+    let mut variant = EcgAcquisitionParameters::for_device(EcgDevice::Zoll, EcgMode::Pads);
+    variant.sample_rate_hz = 500;
+    variant.high_cutoff_hz = 40.0;
+    let mut patient = Patient::new(parameters(Rhythm::NormalSinus), controls()).unwrap();
+    assert_eq!(
+        patient
+            .try_acquire(variant)
+            .unwrap()
+            .output
+            .elapsed
+            .as_millis(),
+        2
+    );
 }
 
 #[test]
