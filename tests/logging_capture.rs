@@ -1,17 +1,16 @@
 use std::{
     io,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use tracing_subscriber::fmt::MakeWriter;
 use vitalsim::{
     logging::{DEFAULT_FILTER, subscriber},
     physiology::{
-        cardiac::{Cardiac, CardiacInput, CardiacParameters, TwelveLead},
-        circulation::{Circulation, CirculationParameters},
-        coupling::{AutonomicDrive, Ratio},
-        respiratory::{Respiratory, RespiratoryParameters},
+        Patient, PatientControls, PatientParameters, RespiratoryControls,
+        cardiac::{CardiacControls, Rhythm},
+        circulation::{HemodynamicParameters, HemodynamicState},
+        respiratory::{GasModelParameters, GasModelState},
     },
 };
 
@@ -44,95 +43,85 @@ fn capture(directives: &str, action: impl FnOnce()) -> String {
 }
 
 fn exercise() {
-    let parameters = CardiacParameters {
-        hr: 80.0,
-        twelve_lead: TwelveLead::default(),
+    let parameters = PatientParameters {
+        cardiac: Rhythm::NormalSinus.parameters(),
+        circulation: HemodynamicParameters {
+            arterial_compliance_l_mmhg: 0.015,
+            venous_compliance_l_mmhg: 0.2,
+            arterial_unstressed_volume_l: 0.3,
+            venous_unstressed_volume_l: 2.4,
+            systemic_resistance_mmhg_min_l: 18.0,
+            stroke_volume_l: 0.07,
+        },
+        circulation_initial: HemodynamicState {
+            arterial_volume_l: 1.8,
+            venous_volume_l: 3.2,
+        },
+        respiratory: GasModelParameters {
+            alveolar_volume_l: 3.0,
+            blood_volume_l: 5.0,
+            dry_gas_pressure_mmhg: 713.0,
+            hemoglobin_mmol_l: 2.3,
+            oxygen_p50_mmhg: 26.8,
+            oxygen_hill_coefficient: 2.7,
+            co2_capacity_mmol_l_mmhg: 0.5,
+            exchange_efficiency: 0.9,
+        },
+        respiratory_initial: GasModelState {
+            alveolar_o2_mmhg: 100.0,
+            alveolar_co2_mmhg: 40.0,
+            blood_o2_mmol_l: 7.0,
+            blood_co2_mmol_l: 23.0,
+        },
     };
-    let mut cardiac = Cardiac::new(parameters).unwrap();
-    cardiac.sample();
-    cardiac.simulation_parameters(parameters).unwrap();
-    assert!(
-        cardiac
-            .intervention(CardiacParameters {
-                hr: -1.0,
-                ..parameters
-            })
-            .is_err()
-    );
-    Respiratory::new(RespiratoryParameters {
-        etco2: 35.0,
-        spo2: 98.0,
-        rr: 16.0,
-    })
-    .unwrap()
-    .sample();
-    Circulation::new(CirculationParameters {
-        co: 5.0,
-        bp: [120.0, 80.0],
-    })
-    .unwrap()
-    .sample();
+    let controls = PatientControls {
+        autonomic: CardiacControls {
+            sympathetic: 0.3,
+            parasympathetic: 0.3,
+        },
+        baroreflex: None,
+        respiratory: RespiratoryControls {
+            frequency_bpm: 12.0,
+            tidal_volume_l: 0.5,
+            dead_space_l: 0.15,
+            inspired_o2_fraction: 0.21,
+            inspired_co2_fraction: 0.0,
+            oxygen_consumption_mmol_min: 10.0,
+            co2_production_mmol_min: 8.0,
+        },
+    };
+    let mut patient = Patient::new(parameters, controls).unwrap();
+    patient.try_sample().unwrap();
+    patient.set_rhythm(Rhythm::SinusBradycardia).unwrap();
+    let mut invalid = controls;
+    invalid.autonomic.sympathetic = 2.0;
+    assert!(patient.set_controls(invalid).is_err());
 }
 
-// Keep scoped subscriber/filter changes separate from concurrent simulation tests.
 #[test]
 fn module_targets_levels_filters_and_errors_follow_logging_policy() {
     let output = capture(DEFAULT_FILTER, exercise);
-    for module in ["cardiac", "respiratory", "circulation"] {
-        assert!(
-            output.contains(&format!("vitalsim::physiology::{module}")),
-            "{output}"
-        );
-    }
-    assert!(output.contains("INFO"), "{output}");
-    assert!(output.contains("WARN"), "{output}");
     assert!(
-        output.contains("invalid simulation parameter: hr"),
+        output.contains(" INFO ") && output.contains("vitalsim::physiology::patient:"),
         "{output}"
     );
-    assert!(output.contains("cardiac.intervention"), "{output}");
-    assert!(!output.contains("Sample refreshed"), "{output}");
-    assert!(!output.contains("twelve_lead"), "{output}");
-
-    let output = capture("off,vitalsim::physiology::respiratory=trace", exercise);
-    assert!(output.contains("Sample refreshed"), "{output}");
-    assert!(
-        output.contains("vitalsim::physiology::respiratory"),
-        "{output}"
-    );
-    assert!(
-        !output.contains("vitalsim::physiology::cardiac"),
-        "{output}"
-    );
-    assert!(
-        !output.contains("vitalsim::physiology::circulation"),
-        "{output}"
-    );
-
-    let output = capture("warn", || {
-        use uom::si::ratio::ratio;
-        let mut cardiac = Cardiac::new(CardiacParameters {
-            hr: 80.0,
-            twelve_lead: TwelveLead::default(),
-        })
-        .unwrap();
-        let input = CardiacInput {
-            autonomic_drive: Some(AutonomicDrive {
-                sympathetic: Ratio::new::<ratio>(2.0),
-                parasympathetic: Ratio::new::<ratio>(0.0),
-            }),
-            ..CardiacInput::default()
-        };
-        assert!(cardiac.advance(Duration::from_millis(1), &input).is_err());
-    });
-    assert!(
-        output.contains("WARN vitalsim::physiology::cardiac:"),
-        "{output}"
-    );
+    assert!(output.contains(" WARN "), "{output}");
     assert!(
         output.contains("invalid simulation parameter: sympathetic"),
         "{output}"
     );
-    assert!(!output.contains("initialized"), "{output}");
+    assert!(output.contains("patient.controls"), "{output}");
+    assert!(!output.contains("Patient sample published"), "{output}");
+
+    let output = capture("off,vitalsim::physiology::patient=trace", exercise);
+    assert!(output.contains("Patient sample published"), "{output}");
+    assert!(output.contains("vitalsim::physiology::patient"), "{output}");
+
+    let output = capture("warn", exercise);
+    assert!(
+        output.contains(" WARN ") && output.contains("vitalsim::physiology::patient:"),
+        "{output}"
+    );
+    assert!(!output.contains("Patient initialized"), "{output}");
     assert!(subscriber("vitalsim=not-a-level", io::sink).is_err());
 }

@@ -76,7 +76,7 @@ impl ConductionGraph {
         &self.conduction_order
     }
 
-    pub(crate) fn adult() -> Self {
+    pub fn adult() -> Self {
         use NodeKind::{ConductionTissue, Pacemaker, WorkingMyocardium};
         let mut graph = Self {
             nodes: Vec::new(),

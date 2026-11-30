@@ -1,5 +1,3 @@
-use petgraph::{algo::toposort, graph::DiGraph};
-
 /// Stable identifier within one circulatory graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId(usize);
@@ -17,14 +15,12 @@ pub enum NodeKind {
 pub struct BloodNode {
     pub name: String,
     pub kind: NodeKind,
-    pub flow_l_min: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BloodConnection {
     pub from: NodeId,
     pub to: NodeId,
-    pub flow_l_min: f64,
 }
 
 /// Directed, adult anatomical scaffold with a closed systemic/pulmonary loop.
@@ -33,9 +29,6 @@ pub struct BloodConnection {
 pub struct CirculatoryGraph {
     nodes: Vec<BloodNode>,
     connections: Vec<BloodConnection>,
-    left_ventricle: NodeId,
-    flow_order: Vec<NodeId>,
-    outgoing: Vec<Vec<usize>>,
 }
 
 impl CirculatoryGraph {
@@ -61,14 +54,11 @@ impl CirculatoryGraph {
             .map(NodeId)
     }
 
-    pub(crate) fn adult() -> Self {
+    pub fn adult() -> Self {
         use NodeKind::{Artery, HeartChamber, Organ, Vein};
         let mut graph = Self {
             nodes: Vec::new(),
             connections: Vec::new(),
-            left_ventricle: NodeId(0),
-            flow_order: Vec::new(),
-            outgoing: Vec::new(),
         };
         let lv = graph.add("left ventricle", HeartChamber);
         let la = graph.add("left atrium", HeartChamber);
@@ -318,7 +308,6 @@ impl CirculatoryGraph {
             graph.path(&[foot, great, femoral_vein]);
             graph.path(&[foot, small, popliteal_vein]);
         }
-        graph.prepare_flow_order();
         tracing::debug!(
             nodes = graph.nodes.len(),
             connections = graph.connections.len(),
@@ -336,7 +325,6 @@ impl CirculatoryGraph {
         self.nodes.push(BloodNode {
             name: name.into(),
             kind,
-            flow_l_min: 0.0,
         });
         id
     }
@@ -347,57 +335,13 @@ impl CirculatoryGraph {
             .iter()
             .any(|edge| edge.from == from && edge.to == to)
         {
-            self.connections.push(BloodConnection {
-                from,
-                to,
-                flow_l_min: 0.0,
-            });
+            self.connections.push(BloodConnection { from, to });
         }
     }
 
     fn path(&mut self, nodes: &[NodeId]) {
         for pair in nodes.windows(2) {
             self.connect(pair[0], pair[1]);
-        }
-    }
-
-    fn prepare_flow_order(&mut self) {
-        // Cut only the left-atrium return edge to order one complete circuit.
-        let mut topology = DiGraph::<NodeId, ()>::new();
-        self.outgoing = vec![Vec::new(); self.nodes.len()];
-        let indices: Vec<_> = (0..self.nodes.len())
-            .map(|index| topology.add_node(NodeId(index)))
-            .collect();
-        for (index, edge) in self.connections.iter().enumerate() {
-            self.outgoing[edge.from.0].push(index);
-            if edge.to != self.left_ventricle {
-                topology.add_edge(indices[edge.from.0], indices[edge.to.0], ());
-            }
-        }
-        self.flow_order = toposort(&topology, None)
-            .expect("circulatory topology has an unexpected cycle")
-            .into_iter()
-            .map(|index| topology[index])
-            .collect();
-    }
-
-    /// Placeholder steady flow allocation; no pressure/resistance dynamics yet.
-    pub(crate) fn refresh(&mut self, cardiac_output: f64) {
-        for node in &mut self.nodes {
-            node.flow_l_min = 0.0;
-        }
-        self.nodes[self.left_ventricle.0].flow_l_min = cardiac_output;
-        for &id in &self.flow_order {
-            let count = self.outgoing[id.0].len();
-            assert!(count > 0, "circulatory node has no outflow");
-            let flow = self.nodes[id.0].flow_l_min / count as f64;
-            for &index in &self.outgoing[id.0] {
-                let edge = &mut self.connections[index];
-                edge.flow_l_min = flow;
-                if edge.to != self.left_ventricle {
-                    self.nodes[edge.to.0].flow_l_min += flow;
-                }
-            }
         }
     }
 }
@@ -443,34 +387,6 @@ mod tests {
                 visited.iter().all(|value| *value),
                 "disconnected node {start}"
             );
-        }
-    }
-
-    #[test]
-    fn graph_flow_conserves_cardiac_output_at_every_node() {
-        let mut graph = CirculatoryGraph::adult();
-        for co in [0.0, 5.0, 12.0] {
-            graph.refresh(co);
-            for (id, node) in graph.nodes() {
-                let incoming: f64 = graph
-                    .connections
-                    .iter()
-                    .filter(|edge| edge.to == id)
-                    .map(|edge| edge.flow_l_min)
-                    .sum();
-                let outgoing: f64 = graph
-                    .connections
-                    .iter()
-                    .filter(|edge| edge.from == id)
-                    .map(|edge| edge.flow_l_min)
-                    .sum();
-                assert!((incoming - node.flow_l_min).abs() < 1e-10, "{}", node.name);
-                assert!((outgoing - node.flow_l_min).abs() < 1e-10, "{}", node.name);
-            }
-            let ra = graph.node(graph.find("right atrium").unwrap()).unwrap();
-            let la = graph.node(graph.find("left atrium").unwrap()).unwrap();
-            assert!((ra.flow_l_min - co).abs() < 1e-10);
-            assert!((la.flow_l_min - co).abs() < 1e-10);
         }
     }
 

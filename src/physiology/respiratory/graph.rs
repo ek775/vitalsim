@@ -109,7 +109,7 @@ impl RespiratoryGraph {
             .map(NodeId)
     }
 
-    pub(crate) fn adult() -> Self {
+    pub fn adult() -> Self {
         use NodeKind::{ConductingAirway, Environment, RespiratoryAirway};
         let mut graph = Self {
             nodes: Vec::new(),
