@@ -7,13 +7,12 @@ and condition-change prompts into simulation parameters.
 
 ## Current status
 
-This is a scaffold only. The UI and AI interpreter are empty modules. The
-physiology library exposes a patient interface, anatomical respiratory and
-cardiac conduction graphs, configured monitor outputs, and a one-millisecond
-simulation clock, but no physiological equations
-or intervention-response models yet. The executable prints a placeholder
+The UI and AI interpreter are empty modules. The physiology library exposes
+an experimental coupled patient model, anatomical graph scaffolds, and a
+one-millisecond simulation clock. The executable prints a placeholder
 message; it does not open a monitor, contact an LLM, or run the patient API.
-No credentials or LLM provider configuration are required yet.
+No credentials or LLM provider configuration are required yet. None of the
+physiological models or rhythm presets are clinically validated.
 
 ## Libraries
 
@@ -55,64 +54,102 @@ placeholder executable yet. `eframe` exposes egui through `eframe::egui`;
 
 ## Patient interface
 
-`vitalsim::physiology::Patient` is the top-level object (PascalCase follows Rust
-type conventions). System parameter types are importable from their respective
-modules. `SimulationParameters`, `Intervention`, and `InputError` are also
-re-exported from `physiology`.
+`vitalsim::physiology::Patient` takes physiological parameters, explicit
+initial conditions, and external controls. This **replaces** the old patient
+monitor-override API; `SimulationParameters`, `Intervention`, and direct
+monitor fields are no longer patient inputs or outputs. The independent
+standalone scaffold interfaces described below remain available.
 
-The public outputs contain the **latest sample**, not growing histories:
+- `Patient::new(parameters: PatientParameters, controls: PatientControls)`
+  validates the models and requires identical total blood volume in circulation
+  and respiratory gas parameters.
+- `try_sample()` atomically advances all models by exactly 1 ms and returns a
+  `PatientOutput`; `sample()` is the convenience wrapper that panics on failure.
+  Neither sleeps nor schedules wall-clock time.
+- `set_controls()` changes autonomic baseline, optional baroreflex, respiration
+  and metabolism. `set_rhythm()` applies a named pacing preset;
+  `set_pacing_parameters()` accepts edited/custom pacing parameters.
+  `set_hemodynamic_parameters()` changes vascular properties and stroke volume
+  without changing stored blood volumes. Invalid changes leave state unchanged.
+- `output()` gives the latest snapshot. Its `cardiac`, `circulation`, and
+  `respiratory` fields contain events, pressure and flow, and gases. These are
+  model outputs, not ECG, ETCO2, or pulse-oximeter sensor waveforms.
 
-| Field | Shape | Units / order |
-| --- | --- | --- |
-| `etco2` | `[f64; 1]` | mmHg |
-| `spo2` | `[f64; 1]` | percent, 0-100 |
-| `co` | `[f64; 1]` | cardiac output, liters/minute |
-| `hr` | `[f64; 1]` | beats/minute |
-| `bp` | `[f64; 2]` | mmHg: systolic, diastolic |
-| `rr` | `[f64; 1]` | breaths/minute |
-| `twelve_lead` | `TwelveLead` | Named ECG amplitudes in mV |
-
-`cardiac::TwelveLead` replaces the indexed ECG array with named scalar fields:
-`i`, `ii`, `iii` (standard limb leads), `avr`, `avl`, `avf` (augmented limb
-leads), and `v1` through `v6` (precordial leads). For example, use
-`patient.twelve_lead.ii` rather than an array index. `TwelveLead::default()` is
-an all-zero signal, not a modeled normal ECG.
-
-- `Patient::new(parameters)` validates the initial configuration.
-- `sample()` advances `elapsed` by exactly one simulated millisecond, refreshes
-  all outputs, and returns a borrowed patient snapshot. It does not sleep or
-  guarantee wall-clock scheduling; callers retain samples if history is needed.
-- `simulation_parameters(input)` atomically replaces all system parameters.
-- `intervention(input)` atomically overrides only the selected systems.
-  This is a parameter-patch placeholder, not a modeled drug or procedure.
-
-Both input methods return `Result<(), InputError>`, preserve state on failure,
-and affect outputs on the next sample without resetting time. Inputs must be
-finite; scalar vitals and pressures must be nonnegative, SpO2 cannot exceed
-100%, and systolic pressure cannot be below diastolic pressure. ECG amplitudes
-may be negative. These are basic input checks, not clinical validation.
+Parameters use explicit suffixes for units; rates, volumes, pressures and
+concentrations are finite and nonnegative, compliances/resistances are positive,
+and fractions are in 0..=1. See the executable setup in
+[tests/cardiopulmonary_model.rs](./tests/cardiopulmonary_model.rs).
 
 ```rust
 use vitalsim::physiology::{
-    Intervention, Patient, SimulationParameters,
-    cardiac::{CardiacParameters, TwelveLead},
-    circulation::CirculationParameters,
-    respiratory::RespiratoryParameters,
+    Patient, PatientParameters, PatientControls, RespiratoryControls,
+    cardiac::{CardiacControls, Rhythm},
+    circulation::{HemodynamicParameters, HemodynamicState},
+    respiratory::{GasModelParameters, GasModelState},
 };
 
-let respiratory = RespiratoryParameters { etco2: 35.0, spo2: 98.0, rr: 16.0 };
-let mut patient = Patient::new(SimulationParameters {
-    respiratory,
-    cardiac: CardiacParameters { hr: 80.0, twelve_lead: TwelveLead::default() },
-    circulation: CirculationParameters { co: 5.0, bp: [120.0, 80.0] },
-})?;
-patient.intervention(Intervention {
-    respiratory: Some(RespiratoryParameters { spo2: 95.0, ..respiratory }),
-    ..Intervention::default()
-})?;
-assert_eq!(patient.sample().spo2, [95.0]);
+// Illustrative values only; not a calibrated or clinically validated patient.
+let parameters = PatientParameters {
+    cardiac: Rhythm::NormalSinus.parameters(),
+    circulation: HemodynamicParameters {
+        arterial_compliance_l_mmhg: 0.015, venous_compliance_l_mmhg: 0.2,
+        arterial_unstressed_volume_l: 0.3, venous_unstressed_volume_l: 2.4,
+        systemic_resistance_mmhg_min_l: 18.0, stroke_volume_l: 0.07,
+    },
+    circulation_initial: HemodynamicState { arterial_volume_l: 1.8, venous_volume_l: 3.2 },
+    respiratory: GasModelParameters {
+        alveolar_volume_l: 3.0, blood_volume_l: 5.0, dry_gas_pressure_mmhg: 713.0,
+        hemoglobin_mmol_l: 2.3, oxygen_p50_mmhg: 26.8, oxygen_hill_coefficient: 2.7,
+        co2_capacity_mmol_l_mmhg: 0.5, exchange_efficiency: 0.9,
+    },
+    respiratory_initial: GasModelState {
+        alveolar_o2_mmhg: 100.0, alveolar_co2_mmhg: 40.0,
+        blood_o2_mmol_l: 7.0, blood_co2_mmol_l: 23.0,
+    },
+};
+let controls = PatientControls {
+    autonomic: CardiacControls { sympathetic: 0.3, parasympathetic: 0.3 },
+    baroreflex: None,
+    respiratory: RespiratoryControls {
+        frequency_bpm: 12.0, tidal_volume_l: 0.5, dead_space_l: 0.15,
+        inspired_o2_fraction: 0.21, inspired_co2_fraction: 0.0,
+        oxygen_consumption_mmol_min: 10.0, co2_production_mmol_min: 8.0,
+    },
+};
+let mut patient = Patient::new(parameters, controls)?;
+patient.set_rhythm(Rhythm::CompleteAvBlock)?;
+let sample = patient.try_sample()?;
+assert_eq!(sample.elapsed.as_millis(), 1);
 # Ok::<(), vitalsim::physiology::InputError>(())
 ```
+
+### Rhythm presets
+
+`Rhythm::parameters()` returns editable starting parameters, and
+`patient.set_rhythm(Rhythm::...)` selects one without an AI-generated parameter
+set. `Rhythm::ALL` lists supported values and `name()` gives the instructor
+label. A label can be parsed with `"Normal sinus rhythm".parse::<Rhythm>()`;
+parsing is case-insensitive, accepts spaces, hyphens or underscores, and
+returns an error for unsupported rhythms rather than guessing. With equal
+sympathetic and parasympathetic controls, the initial values are:
+
+| Preset | SA rate bpm | AV escape bpm | AV conduction |
+| --- | ---: | ---: | --- |
+| `NormalSinus` | 75 | 45 | enabled |
+| `SinusBradycardia` | 45 | 45 | enabled |
+| `SinusTachycardia` | 130 | 45 | enabled |
+| `JunctionalEscape` | 0 | 45 | enabled |
+| `CompleteAvBlock` | 75 | 45 | disabled |
+| `Asystole` | 0 | 0 | disabled |
+
+Presets use an AV delay of 150 ms, refractory period of 300 ms, and autonomic
+gains of 0.5. Autonomic feedback can change the effective SA rate. Applying a
+preset resets pacemaker timing and pending conduction, but not elapsed time,
+circulation, blood gases, or the previous measured ventricular interval.
+The model does not generate ECG morphology, identify arrhythmias, or represent
+atrial fibrillation, ventricular tachycardia/fibrillation, ectopy, or reentry.
+The named presets are simple deterministic educational starting points, not
+validated representations or clinical diagnostic criteria.
 
 ## System interfaces
 
@@ -127,11 +164,9 @@ parameter type and exposes:
 - `intervention(input)`: a validated whole-system parameter override.
 - `parameters()` and `elapsed()`: inspect configuration and simulated time.
 
-Updates apply on the next sample; invalid inputs leave state unchanged.
-`Patient` owns and samples these three interfaces together, keeping their clocks
-synchronized and validating all systems before applying a patient-wide update.
-Typed coupling now carries a frozen snapshot between modules; physiological
-feedback equations and a real-time scheduler are not implemented yet.
+Updates apply on the next sample; invalid inputs leave state unchanged. These
+are legacy monitor-output scaffolds and are **not** the systems used by the
+modeled `Patient`.
 
 ```rust
 use vitalsim::physiology::cardiac::{Cardiac, CardiacParameters, TwelveLead};
@@ -149,93 +184,123 @@ assert_eq!(cardiac.elapsed().as_millis(), 1);
 # Ok::<(), vitalsim::physiology::InputError>(())
 ```
 
-## Cardiopulmonary coupling
+## Experimental breathing and blood gases
 
-[physiology/coupling.rs](./src/physiology/coupling.rs) defines
-`CardiopulmonaryState`. Inspect the published snapshot through
-`patient.coupling()`. Each system has an `interface` module defining concrete
-input/output types, also re-exported from the system module:
+`respiratory::RespiratoryModel` can be used independently and is also used by
+`Patient`. It does not drive the legacy `Respiratory` scaffold or anatomical
+graph. The interpreter is not implemented; callers must supply physiological
+estimates and initial state explicitly. No parameter set or output is
+clinically validated.
 
-| Interface | Receives | Publishes |
-| --- | --- | --- |
-| `CardiacInput` / `CardiacOutput` | Autonomic drive, ventricular loading, arterial blood gases, coronary flow | HR, optional ventricular activation and contractility, scaffold ECG |
-| `CirculationInput` / `CirculationOutput` | HR/activation, contractility, intrathoracic pressure, arterial blood gases | CO/BP, pulmonary and coronary flow, optional stroke volume/loading and mixed venous gases |
-| `RespiratoryInput` / `RespiratoryOutput` | Pulmonary perfusion, mixed venous gases, respiratory drive | Optional intrathoracic pressure and arterial gases, scaffold respiratory readings |
+- `GasModelParameters` defines fixed alveolar and blood volumes, dry gas
+  pressure, hemoglobin concentration, O2 dissociation curve, a linear CO2
+  content coefficient, and pulmonary exchange efficiency.
+- `GasModelState` specifies initial alveolar O2/CO2 partial pressures and
+  blood O2/CO2 contents. These are starting conditions, not monitor overrides.
+- `BreathingControls` specifies respiratory frequency, tidal and dead-space
+  volumes, inspired O2/CO2 fractions, pulmonary flow, O2 consumption, and CO2
+  production. Controls are validated on each `advance` and can change between
+  steps; `advance` does not mutate state on an error.
+- Output includes alveolar pressures, mixed-venous blood gases, and arterial
+  blood gases when pulmonary flow is nonzero. The arterial saturation is a
+  model-derived estimate, not a pulse-oximeter sensor simulation. Breath rate
+  is the rate from the last two completed breaths; it is unavailable before
+  two completions and remains the last measured value during apnea.
 
-Each system exposes `advance(dt, &input) -> Result<SystemOutput, InputError>`,
-`output()` (without stepping), and `last_input()`. `advance` validates before
-mutation; zero duration is a no-op and clock overflow is rejected.
-Legacy standalone `sample()` remains available for monitor-only sampling and
-clears `last_input()` to avoid reporting an old coupled input for a new sample.
+The model has one well-mixed alveolar compartment and one systemic blood
+reservoir. Alveolar ventilation is `(tidal volume - dead space) * frequency`;
+gas in that compartment approaches inspired concentrations exponentially.
+Blood passes the lung according to the supplied pulmonary flow; exchange
+approaches alveolar equilibrium with the configured efficiency and is limited
+by the gas available in each compartment. Gas removed from one compartment is
+added to the other. Tissue metabolism removes O2 from the blood reservoir and
+adds CO2. If available O2 is insufficient for the requested consumption, CO2
+production is reduced by the same fraction; when requested O2 consumption is
+zero, configured CO2 production is independent. A Hill curve and dissolved-O2
+term convert between oxygen content and saturation/pressure; CO2 content
+is approximated as a linear function of partial pressure. Gas amounts use an
+ideal-gas approximation at 37 C.
 
-`Patient::sample()` coordinates one millisecond:
-
-1. Copy the previous snapshot and construct every system's inputs from it.
-2. Validate all inputs and clocks before advancing any module.
-3. Advance all three systems; no module reads another module's new output.
-4. Publish the next snapshot and update monitor fields from its outputs.
-
-This gives an explicit one-step lag, independent of module execution order.
-`try_sample()` exposes errors without panicking; the existing `sample()` is a
-convenience wrapper that panics if the internal snapshot/time cannot be stepped.
-Input updates remain atomic and become visible in outputs on the next tick,
-then in downstream module inputs on the following tick. Graph node IDs remain
-module-local. Circulation resolves its pulmonary and coronary boundary nodes
-once at construction and publishes their current graph flows using named
-left/right lung fields, rather than exporting those IDs.
-
-Exchanged pressures, frequencies, volumes, flows, ratios, and molar
-concentrations use `uom` double-precision types. `BloodGasState` distinguishes
-O2/CO2 content, partial pressure, hemoglobin concentration, and saturation.
-It is not inferred from SpO2 or ETCO2. No content mixing or hemoglobin-binding
-equation is implemented yet. Intrathoracic and transmural filling pressures
-may be negative; concentrations and flows cannot. Drive/saturation fractions
-must be between zero and one.
-
-**This implements the interface/coordinator stage, not a closed-loop
-physiological model.** Existing `SimulationParameters` and interventions are
-explicit scaffold monitor overrides. HR is passed to circulation, and
-pulmonary perfusion is passed to respiration, but the receivers currently
-retain those inputs without applying feedback equations. CO/BP still control
-placeholder graph flow; they are not calculated from HR. Unknown activation,
-contractility, preload/afterload, breathing pressure, blood gases, and autonomic
-drive remain `None`, not made-up normal values.
-
-The next model stage should introduce validated drivers (vascular/airway
-resistance, contractility, respiratory drive), ventricular filling/pumping,
-gas transport, and a time-dependent baroreflex. These should replace overrides
-only in an explicit modeled mode, with numerical stability and conservation
-tests before adding stochastic variability.
+This is deliberately not a detailed lung, blood, or tissue model: ventilation
+is averaged rather than a breath waveform; transit delay, pH, temperature
+variation, hemoglobin chemistry, pressure regulation, and nitrogen balance
+are not modeled. In extreme states the modeled O2 and CO2 partial pressures
+can sum to more than dry gas pressure. ETCO2 is not produced, because expired
+gas and a sensor are not modeled. The blood reservoir includes all blood and
+is not a separate arterial and venous transport network. Results depend on
+step size; the tests check refinement for one representative configuration,
+not numerical accuracy for every input. Small steps and independent validation
+are required before interpreting results.
 
 ```rust
-use uom::si::frequency::hertz;
-use vitalsim::physiology::{
-    Patient, SimulationParameters,
-    cardiac::{CardiacParameters, TwelveLead},
-    circulation::CirculationParameters,
-    respiratory::RespiratoryParameters,
+use std::time::Duration;
+use vitalsim::physiology::respiratory::{
+    BreathingControls, GasModelParameters, GasModelState, RespiratoryModel,
 };
 
-let mut patient = Patient::new(SimulationParameters {
-    cardiac: CardiacParameters { hr: 80.0, twelve_lead: TwelveLead::default() },
-    circulation: CirculationParameters { co: 5.0, bp: [120.0, 80.0] },
-    respiratory: RespiratoryParameters { etco2: 35.0, spo2: 98.0, rr: 16.0 },
-})?;
-let previous = *patient.coupling();
-patient.try_sample()?;
-let input = patient.circulation().last_input().unwrap();
-assert_eq!(input.heart_rate, previous.cardiac.heart_rate);
-assert_eq!(input.heart_rate.get::<hertz>(), 80.0 / 60.0);
-assert_eq!(patient.coupling().elapsed.as_millis(), 1);
+// Illustrative values only, not a calibrated or clinically validated patient.
+let mut model = RespiratoryModel::new(
+    GasModelParameters {
+        alveolar_volume_l: 3.0, blood_volume_l: 5.0,
+        dry_gas_pressure_mmhg: 713.0, hemoglobin_mmol_l: 2.3,
+        oxygen_p50_mmhg: 26.8, oxygen_hill_coefficient: 2.7,
+        co2_capacity_mmol_l_mmhg: 0.5, exchange_efficiency: 0.9,
+    },
+    GasModelState {
+        alveolar_o2_mmhg: 100.0, alveolar_co2_mmhg: 40.0,
+        blood_o2_mmol_l: 7.0, blood_co2_mmol_l: 23.0,
+    },
+)?;
+let controls = BreathingControls {
+    frequency_bpm: 12.0, tidal_volume_l: 0.5, dead_space_l: 0.15,
+    inspired_o2_fraction: 0.21, inspired_co2_fraction: 0.0,
+    pulmonary_flow_l_min: 5.0, oxygen_consumption_mmol_min: 10.0,
+    co2_production_mmol_min: 8.0,
+};
+let output = model.advance(Duration::from_millis(1), &controls)?;
+assert!(output.arterial_blood_gas.is_some());
 # Ok::<(), vitalsim::physiology::InputError>(())
 ```
 
+## Cardiopulmonary coupling
+
+The modeled patient advances in this order on every 1 ms step:
+
+1. The optional baroreflex reads the previous arterial pressure and relaxes
+   autonomic drive toward pressure-dependent targets.
+2. The SA/AV model advances, using that drive. Each ventricular activation
+   triggers ejection from the venous into the arterial reservoir.
+3. Pressure-driven systemic flow transfers blood back to the venous reservoir,
+   conserving total circulating volume. The current average systemic outflow
+   supplies the respiratory model's pulmonary flow.
+4. The respiratory model updates its single well-mixed blood-gas reservoir
+   and alveolar gases. All changes are committed together only on success.
+
+Pressure is the nonnegative stressed volume divided by compliance. Systemic
+outflow is proportional to the positive arterial-venous pressure gradient and
+limited to prevent reversal or negative volumes in a step. Each ejection is
+the configured stroke volume, capped by available venous blood. Cardiac
+output is estimated from ejected volume with a five-second exponential time
+constant; it is unavailable before the first beat and decays during arrest.
+Instantaneous flow is **not** a beat-averaged cardiac-output measurement. Systolic and
+diastolic pressures are extrema of the previous completed beat interval and
+are unavailable until the second beat. Like last-interval heart rate, they can
+be stale during arrest.
+
+This is a minimal, reduced-order loop: the pulmonary flow approximation is
+systemic outflow, not a separate right-heart/pulmonary circuit; stroke volume
+does not respond to loading or contractility; and the blood-gas reservoir is
+well mixed rather than separate arterial and venous volumes. Blood gases do not
+feed back into cardiac function or respiratory drive. The optional baroreflex
+only controls SA rate, not vascular resistance or contractility. There is no
+ECG or sensor model, and the anatomical graphs are not driven by this model.
+Results are not clinically validated.
+
 ## Circulatory graph
 
-`circulation::Circulation` is the single circulatory system object owned by
-`Patient`. It owns an immutable anatomical topology and mutable per-node and
-per-connection flow state. Access it through `patient.circulation().graph()`
-or through a standalone `Circulation::graph()`.
+The legacy standalone `circulation::Circulation` owns an immutable anatomical
+topology and mutable per-node and per-connection flow state, accessible through
+`Circulation::graph()`. It is separate from the modeled `Patient` circulation.
 
 [circulation/graph.rs](./src/physiology/circulation/graph.rs) defines:
 
@@ -289,8 +354,8 @@ assert!(graph.node(liver).unwrap().flow_l_min > 0.0);
 ## Respiratory graph
 
 [respiratory/graph.rs](./src/physiology/respiratory/graph.rs) exposes
-`RespiratoryGraph`, owned by `Respiratory`. Inspect it using
-`patient.respiratory().graph()` or a standalone `Respiratory::graph()`.
+`RespiratoryGraph`, owned by the legacy standalone `Respiratory`. Inspect it
+using `Respiratory::graph()`; the modeled patient does not update this graph.
 Like the circulation graph, it provides `nodes()`, `connections()`,
 `find(name)`, and `node(id)` with graph-local `NodeId` values.
 
@@ -345,8 +410,8 @@ assert_eq!(graph.node(alveoli).unwrap().gas_pressures, None);
 ## Cardiac conduction graph
 
 [cardiac/graph.rs](./src/physiology/cardiac/graph.rs) exposes
-`ConductionGraph`, owned by `Cardiac`. Access it using
-`patient.cardiac().graph()` or `Cardiac::graph()`. Its inspection interface
+`ConductionGraph`, owned by the legacy standalone `Cardiac`. Access it using
+`Cardiac::graph()`; the modeled patient does not update this graph. Its inspection interface
 matches the other graphs, with an additional `conduction_order()` giving
 a topological traversal order, **not activation timestamps**.
 
@@ -367,9 +432,9 @@ SA-node intrinsic rate; HR and the named ECG leads remain configured outputs.
 
 `petgraph` checks that the scaffold is acyclic. Tests verify SA reachability,
 atrial-to-ventricular passage through the AV node, and ordering of every edge.
-Future models must implement automaticity, conduction timing, refractoriness,
-escape rhythms, ectopy, and ECG generation. Reentry, retrograde conduction,
-autonomic innervation, and electromechanical coupling are not represented.
+The separate patient pacing model implements simplified automaticity,
+conduction timing, refractoriness, and escape rhythms without using this graph.
+Ectopy, ECG generation, reentry, and retrograde conduction are not represented.
 See [OpenStax's cardiac electrical activity overview](https://openstax.org/books/anatomy-and-physiology-2e/pages/19-2-cardiac-muscle-and-electrical-activity).
 
 ```rust
@@ -433,11 +498,63 @@ assert!((-2.0..=2.0).contains(&offset));
 # Ok::<(), vitalsim::physiology::InputError>(())
 ```
 
-These primitives are not yet connected to `Patient` or system outputs, so
-existing samples remain constant. Future models will use physiological
+These primitives are not yet connected to `Patient` or system outputs.
+Future models may use physiological
 state to configure variability, generate coherent waveforms (sharing cardiac
 activity across ECG leads), and add sensor artifacts separately. No Perlin
 noise dependency is needed for this initial statistical foundation.
+
+## Logging
+
+[src/logging.rs](./src/logging.rs) configures the existing `tracing` and
+`tracing-subscriber` dependencies. The executable calls `logging::init()` once
+at startup. Library users may call it themselves or install their own tracing
+subscriber; constructing a patient never installs a global subscriber.
+`logging::subscriber(filter, writer)` builds the same formatter for a custom
+sink or scoped dispatcher without installing it globally.
+
+Logs go to **stderr**, leaving stdout available for application data. Each
+line includes a timestamp, severity, full Rust module target (such as
+`vitalsim::physiology::respiratory`), active operation spans, and structured
+fields. ANSI coloring is disabled for readable redirected logs.
+
+| Level | Convention |
+| --- | --- |
+| `ERROR` | Unrecoverable application failures (returned startup errors also appear on stderr) |
+| `WARN` | Rejected inputs or failed operations; the error is still returned |
+| `INFO` | Patient/system initialization and accepted parameter updates |
+| `DEBUG` | Graph sizes, random stream/noise setup, and intervention requests |
+| `TRACE` | Per-step system refreshes and published coupling snapshots |
+
+Default filtering is `warn,vitalsim=info`: normal operation does not log every
+millisecond or dump patient parameters. Operation spans correlate nested
+patient/system calls. Sampling fields explicitly label simulated elapsed
+milliseconds and step microseconds; the line timestamp is wall-clock time.
+Invalid inputs are logged at public operation boundaries, not repeatedly in
+low-level validators. Intervention failures are logged by the parameter update
+they invoke, retaining intervention context.
+
+```sh
+cargo run
+RUST_LOG=debug cargo run
+RUST_LOG='warn,vitalsim::physiology::respiratory=trace' cargo run
+RUST_LOG='warn,vitalsim::physiology::patient=trace' cargo run
+cargo run 2>vitalsim.log
+```
+
+The current executable only emits startup messages; per-system logs appear
+when the library's simulation APIs are exercised. `RUST_LOG=off` disables logs.
+Malformed or non-Unicode `RUST_LOG` values and duplicate global subscriber
+initialization return errors rather than silently falling back. Filtering is
+configured at startup; runtime reload, log rotation, and file persistence are
+not implemented.
+
+For new modules, use `tracing::info!`, `debug!`, etc. without overriding
+`target`; tracing automatically uses the calling Rust module. Use named fields
+and `#[tracing::instrument(skip_all, ...)]` operation spans rather than dumping
+input structs, credentials, scenario text, or complete patient state. Keep hot
+sampling events at `TRACE`. New async work should carry tracing spans into
+spawned tasks so operation context remains available.
 
 ## Development
 
@@ -457,11 +574,10 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
 
-Patient and standalone-system API tests cover sample shapes, millisecond
-stepping, parameter updates, interventions, and invalid-input rejection,
-including all twelve named ECG leads. A next step is to
-implement coupled respiratory, cardiac, and circulatory dynamics, then connect
-their signals to the UI before adding validated LLM scenario updates.
+Tests cover rhythm event sources, circulation and gas conservation, arrest,
+pressure feedback, input rejection, and the standalone scaffold APIs. Next
+steps include physiological validation and richer heart/lung models before
+connecting signals to the UI and adding validated LLM scenario updates.
 
 This project is intended for simulation and education, not clinical monitoring
 or medical decision-making. No physiological accuracy has been validated.

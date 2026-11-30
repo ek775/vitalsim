@@ -32,13 +32,16 @@ pub struct Respiratory {
 }
 
 impl Respiratory {
+    #[tracing::instrument(name = "respiratory.new", skip_all, err(level = "WARN"))]
     pub fn new(parameters: RespiratoryParameters) -> Result<Self, InputError> {
         parameters.validate()?;
+        let graph = RespiratoryGraph::adult();
+        tracing::info!("Respiratory system initialized");
         Ok(Self {
             parameters,
             state: parameters,
             elapsed: Duration::ZERO,
-            graph: RespiratoryGraph::adult(),
+            graph,
             last_input: None,
         })
     }
@@ -65,9 +68,15 @@ impl Respiratory {
     fn refresh(&mut self, dt: Duration) {
         self.elapsed += dt;
         self.state = self.parameters;
+        tracing::trace!(
+            elapsed_ms = self.elapsed.as_millis(),
+            dt_us = dt.as_micros(),
+            "Sample refreshed"
+        );
     }
 
     /// Coupling entry point. Gas transport and breathing mechanics remain unmodeled.
+    #[tracing::instrument(name = "respiratory.advance", level = "trace", skip_all, fields(elapsed_ms = self.elapsed.as_millis(), dt_us = dt.as_micros()), err(level = "WARN"))]
     pub fn advance(
         &mut self,
         dt: Duration,
@@ -97,17 +106,25 @@ impl Respiratory {
     }
 
     /// Validate and replace configuration; outputs change on the next sample.
+    #[tracing::instrument(
+        name = "respiratory.simulation_parameters",
+        skip_all,
+        err(level = "WARN")
+    )]
     pub fn simulation_parameters(
         &mut self,
         input: RespiratoryParameters,
     ) -> Result<(), InputError> {
         input.validate()?;
         self.parameters = input;
+        tracing::info!("Simulation parameters updated");
         Ok(())
     }
 
     /// Direct parameter override, pending physiological intervention models.
+    #[tracing::instrument(name = "respiratory.intervention", skip_all)]
     pub fn intervention(&mut self, input: RespiratoryParameters) -> Result<(), InputError> {
+        tracing::debug!("Intervention requested");
         self.simulation_parameters(input)
     }
 }
@@ -116,8 +133,13 @@ use std::time::Duration;
 use super::{InputError, input::nonnegative};
 pub mod graph;
 pub mod interface;
+pub mod model;
 
 pub use interface::{RespiratoryInput, RespiratoryOutput};
+
+pub use model::{
+    BreathingControls, GasModelParameters, GasModelState, RespiratoryModel, RespiratoryModelOutput,
+};
 
 pub use graph::{
     Gas, GasPressures, LungLobe, LungSide, NodeId, NodeKind, RespiratoryConnection,

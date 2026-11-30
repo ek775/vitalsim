@@ -319,6 +319,11 @@ impl CirculatoryGraph {
             graph.path(&[foot, small, popliteal_vein]);
         }
         graph.prepare_flow_order();
+        tracing::debug!(
+            nodes = graph.nodes.len(),
+            connections = graph.connections.len(),
+            "Circulatory graph initialized"
+        );
         graph
     }
 

@@ -123,6 +123,11 @@ impl ConductionGraph {
             .into_iter()
             .map(|index| topology[index])
             .collect();
+        tracing::debug!(
+            nodes = graph.nodes.len(),
+            connections = graph.connections.len(),
+            "Conduction graph initialized"
+        );
         graph
     }
 

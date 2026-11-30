@@ -24,13 +24,16 @@ pub struct Cardiac {
 }
 
 impl Cardiac {
+    #[tracing::instrument(name = "cardiac.new", skip_all, err(level = "WARN"))]
     pub fn new(parameters: CardiacParameters) -> Result<Self, InputError> {
         parameters.validate()?;
+        let graph = ConductionGraph::adult();
+        tracing::info!("Cardiac system initialized");
         Ok(Self {
             parameters,
             state: parameters,
             elapsed: Duration::ZERO,
-            graph: ConductionGraph::adult(),
+            graph,
             last_input: None,
         })
     }
@@ -57,9 +60,15 @@ impl Cardiac {
     fn refresh(&mut self, dt: Duration) {
         self.elapsed += dt;
         self.state = self.parameters;
+        tracing::trace!(
+            elapsed_ms = self.elapsed.as_millis(),
+            dt_us = dt.as_micros(),
+            "Sample refreshed"
+        );
     }
 
     /// Coupling entry point. Inputs are retained but equations are not implemented.
+    #[tracing::instrument(name = "cardiac.advance", level = "trace", skip_all, fields(elapsed_ms = self.elapsed.as_millis(), dt_us = dt.as_micros()), err(level = "WARN"))]
     pub fn advance(
         &mut self,
         dt: Duration,
@@ -90,14 +99,18 @@ impl Cardiac {
     }
 
     /// Validate and replace configuration; outputs change on the next sample.
+    #[tracing::instrument(name = "cardiac.simulation_parameters", skip_all, err(level = "WARN"))]
     pub fn simulation_parameters(&mut self, input: CardiacParameters) -> Result<(), InputError> {
         input.validate()?;
         self.parameters = input;
+        tracing::info!("Simulation parameters updated");
         Ok(())
     }
 
     /// Direct parameter override, pending physiological intervention models.
+    #[tracing::instrument(name = "cardiac.intervention", skip_all)]
     pub fn intervention(&mut self, input: CardiacParameters) -> Result<(), InputError> {
+        tracing::debug!("Intervention requested");
         self.simulation_parameters(input)
     }
 }
@@ -110,9 +123,14 @@ use std::time::Duration;
 use super::{InputError, input::nonnegative};
 pub mod graph;
 pub mod interface;
+pub mod model;
 
 use crate::physiology::coupling::Frequency;
 pub use interface::{CardiacInput, CardiacOutput, VentricularActivation};
+pub use model::{
+    CardiacControls, CardiacModel, CardiacModelOutput, PacingParameters, Rhythm, RhythmParseError,
+    VentricularSource,
+};
 use uom::si::frequency::hertz;
 
 pub use graph::{

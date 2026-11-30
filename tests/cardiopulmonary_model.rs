@@ -1,0 +1,365 @@
+use vitalsim::physiology::{
+    BaroreflexParameters, Patient, PatientControls, PatientParameters, RespiratoryControls,
+    cardiac::{CardiacControls, CardiacModel, Rhythm, VentricularSource},
+    circulation::{CirculationModel, HemodynamicParameters, HemodynamicState},
+    respiratory::{GasModelParameters, GasModelState},
+};
+
+fn parameters(rhythm: Rhythm) -> PatientParameters {
+    PatientParameters {
+        cardiac: rhythm.parameters(),
+        circulation: HemodynamicParameters {
+            arterial_compliance_l_mmhg: 0.015,
+            venous_compliance_l_mmhg: 0.2,
+            arterial_unstressed_volume_l: 0.3,
+            venous_unstressed_volume_l: 2.4,
+            systemic_resistance_mmhg_min_l: 18.0,
+            stroke_volume_l: 0.07,
+        },
+        circulation_initial: HemodynamicState {
+            arterial_volume_l: 1.8,
+            venous_volume_l: 3.2,
+        },
+        respiratory: GasModelParameters {
+            alveolar_volume_l: 3.0,
+            blood_volume_l: 5.0,
+            dry_gas_pressure_mmhg: 713.0,
+            hemoglobin_mmol_l: 2.3,
+            oxygen_p50_mmhg: 26.8,
+            oxygen_hill_coefficient: 2.7,
+            co2_capacity_mmol_l_mmhg: 0.5,
+            exchange_efficiency: 0.9,
+        },
+        respiratory_initial: GasModelState {
+            alveolar_o2_mmhg: 100.0,
+            alveolar_co2_mmhg: 40.0,
+            blood_o2_mmol_l: 7.0,
+            blood_co2_mmol_l: 23.0,
+        },
+    }
+}
+
+fn controls() -> PatientControls {
+    PatientControls {
+        autonomic: CardiacControls {
+            sympathetic: 0.3,
+            parasympathetic: 0.3,
+        },
+        baroreflex: None,
+        respiratory: RespiratoryControls {
+            frequency_bpm: 12.0,
+            tidal_volume_l: 0.5,
+            dead_space_l: 0.15,
+            inspired_o2_fraction: 0.21,
+            inspired_co2_fraction: 0.0,
+            oxygen_consumption_mmol_min: 10.0,
+            co2_production_mmol_min: 8.0,
+        },
+    }
+}
+
+#[test]
+fn rhythm_presets_generate_the_expected_event_sources_and_rates() {
+    for (rhythm, atrial, ventricular, rate, source) in [
+        (
+            Rhythm::NormalSinus,
+            true,
+            true,
+            75.0,
+            Some(VentricularSource::ConductedAtrial),
+        ),
+        (
+            Rhythm::SinusBradycardia,
+            true,
+            true,
+            45.0,
+            Some(VentricularSource::ConductedAtrial),
+        ),
+        (
+            Rhythm::SinusTachycardia,
+            true,
+            true,
+            130.0,
+            Some(VentricularSource::ConductedAtrial),
+        ),
+        (
+            Rhythm::JunctionalEscape,
+            false,
+            true,
+            45.0,
+            Some(VentricularSource::JunctionalEscape),
+        ),
+        (
+            Rhythm::CompleteAvBlock,
+            true,
+            true,
+            45.0,
+            Some(VentricularSource::JunctionalEscape),
+        ),
+        (Rhythm::Asystole, false, false, 0.0, None),
+    ] {
+        let mut model = CardiacModel::new(rhythm.parameters()).unwrap();
+        let mut source_count = 0;
+        for _ in 0..15_000 {
+            let output = model.advance(controls().autonomic).unwrap();
+            if output.ventricular_activation {
+                assert_eq!(output.ventricular_source, source, "{rhythm:?}");
+                source_count += 1;
+            } else {
+                assert_eq!(output.ventricular_source, None);
+            }
+        }
+        let output = model.output();
+        assert_eq!(output.atrial_activations > 0, atrial, "{rhythm:?}");
+        assert_eq!(
+            output.ventricular_activations > 0,
+            ventricular,
+            "{rhythm:?}"
+        );
+        assert_eq!(output.ventricular_activations, source_count);
+        if ventricular {
+            assert!(
+                (output.last_ventricular_rate_bpm.unwrap() - rate).abs() < 0.01,
+                "{rhythm:?}: {output:?}"
+            );
+        } else {
+            assert_eq!(output.last_ventricular_rate_bpm, None);
+        }
+    }
+}
+
+#[test]
+fn instructor_rhythm_names_parse_without_falling_back() {
+    for rhythm in Rhythm::ALL {
+        assert_eq!(rhythm.name().parse::<Rhythm>().unwrap(), rhythm);
+    }
+    assert_eq!(
+        " sinus_TACHYCARDIA ".parse::<Rhythm>().unwrap(),
+        Rhythm::SinusTachycardia
+    );
+    assert_eq!(
+        "complete-av-block".parse::<Rhythm>().unwrap(),
+        Rhythm::CompleteAvBlock
+    );
+    assert!("ventricular fibrillation".parse::<Rhythm>().is_err());
+    assert!("".parse::<Rhythm>().is_err());
+}
+
+#[test]
+fn sinus_ventricular_activation_follows_atrial_activation_after_av_delay() {
+    let mut model = CardiacModel::new(Rhythm::NormalSinus.parameters()).unwrap();
+    let mut atrial_step = None;
+    for tick in 1..=1_000 {
+        let output = model.advance(controls().autonomic).unwrap();
+        if output.atrial_activation {
+            atrial_step = Some(tick);
+        }
+        if output.ventricular_activation {
+            assert_eq!(
+                output.ventricular_source,
+                Some(VentricularSource::ConductedAtrial)
+            );
+            assert_eq!(tick - atrial_step.unwrap(), 150);
+            return;
+        }
+    }
+    panic!("expected ventricular activation");
+}
+
+#[test]
+fn av_refractory_period_blocks_rapid_atrial_input() {
+    let mut p = Rhythm::SinusTachycardia.parameters();
+    p.av_refractory_ms = 700.0;
+    p.av_escape_rate_bpm = 0.0;
+    let mut model = CardiacModel::new(p).unwrap();
+    for _ in 0..10_000 {
+        model.advance(controls().autonomic).unwrap();
+    }
+    let output = model.output();
+    assert!(output.atrial_activations > output.ventricular_activations);
+    assert!((output.last_ventricular_rate_bpm.unwrap() - 65.0).abs() < 0.01);
+}
+
+#[test]
+fn circulation_conserves_blood_volume_and_reports_completed_cycles() {
+    let p = parameters(Rhythm::NormalSinus);
+    let mut model = CirculationModel::new(p.circulation, p.circulation_initial).unwrap();
+    for i in 0..30_000 {
+        let beat = i % 800 == 0;
+        let output = model.advance(beat).unwrap();
+        assert!((output.arterial_volume_l + output.venous_volume_l - 5.0).abs() < 1e-10);
+        assert!(output.systemic_flow_l_min >= 0.0);
+        if i == 0 {
+            assert_eq!(output.systolic_mmhg, None);
+        }
+    }
+    let output = model.output();
+    assert!(output.systolic_mmhg.unwrap() > output.diastolic_mmhg.unwrap());
+    assert!(output.systemic_flow_l_min > 0.0);
+    assert!((output.cardiac_output_l_min.unwrap() - 5.25).abs() < 0.5);
+}
+
+#[test]
+fn integrated_patient_couples_ejection_gas_exchange_and_arrest() {
+    let mut patient = Patient::new(parameters(Rhythm::NormalSinus), controls()).unwrap();
+    let initial = patient.output();
+    assert!(initial.respiratory.arterial_blood_gas.is_none());
+    for _ in 0..15_000 {
+        patient.try_sample().unwrap();
+    }
+    let running = patient.output();
+    assert_eq!(running.elapsed.as_millis(), 15_000);
+    assert_eq!(running.cardiac.elapsed, running.circulation.elapsed);
+    assert_eq!(running.cardiac.elapsed, running.respiratory.elapsed);
+    assert!(running.cardiac.ventricular_activations > 10);
+    assert!(running.respiratory.arterial_blood_gas.is_some());
+    assert_ne!(
+        running
+            .respiratory
+            .mixed_venous_blood_gas
+            .oxygen_content
+            .value,
+        initial
+            .respiratory
+            .mixed_venous_blood_gas
+            .oxygen_content
+            .value
+    );
+    patient.set_rhythm(Rhythm::Asystole).unwrap();
+    let count = patient.output().cardiac.ventricular_activations;
+    let start_pressure = patient.output().circulation.arterial_pressure_mmhg;
+    for _ in 0..30_000 {
+        patient.try_sample().unwrap();
+    }
+    let arrested = patient.output();
+    assert_eq!(arrested.cardiac.ventricular_activations, count);
+    assert!(arrested.circulation.arterial_pressure_mmhg < start_pressure);
+    assert!(arrested.circulation.systemic_flow_l_min < running.circulation.systemic_flow_l_min);
+    assert!(
+        arrested.circulation.cardiac_output_l_min.unwrap()
+            < running.circulation.cardiac_output_l_min.unwrap() * 0.01
+    );
+    assert!(
+        arrested
+            .respiratory
+            .mixed_venous_blood_gas
+            .oxygen_content
+            .value
+            < running
+                .respiratory
+                .mixed_venous_blood_gas
+                .oxygen_content
+                .value
+    );
+}
+
+#[test]
+fn baroreflex_changes_autonomic_drive_in_response_to_pressure() {
+    let mut control = controls();
+    control.baroreflex = Some(BaroreflexParameters {
+        target_pressure_mmhg: 150.0,
+        gain_per_mmhg: 0.01,
+        time_constant_s: 1.0,
+    });
+    let mut reflex = Patient::new(parameters(Rhythm::NormalSinus), control).unwrap();
+    let mut no_reflex = Patient::new(parameters(Rhythm::NormalSinus), controls()).unwrap();
+    for _ in 0..10_000 {
+        reflex.try_sample().unwrap();
+        no_reflex.try_sample().unwrap();
+    }
+    assert!(reflex.output().autonomic.sympathetic > 0.3);
+    assert!(reflex.output().autonomic.parasympathetic < 0.3);
+    assert!(
+        reflex.output().cardiac.atrial_activations > no_reflex.output().cardiac.atrial_activations
+    );
+}
+
+#[test]
+fn invalid_controls_and_pacing_changes_are_atomic() {
+    let mut patient = Patient::new(parameters(Rhythm::NormalSinus), controls()).unwrap();
+    let before = patient.clone();
+    let mut bad = controls();
+    bad.respiratory.inspired_o2_fraction = 1.1;
+    assert!(patient.set_controls(bad).is_err());
+    assert_eq!(patient, before);
+    let mut bad_pacing = Rhythm::NormalSinus.parameters();
+    bad_pacing.av_delay_ms = f64::NAN;
+    assert!(patient.set_pacing_parameters(bad_pacing).is_err());
+    assert_eq!(patient, before);
+    let mut bad_hemodynamics = parameters(Rhythm::NormalSinus).circulation;
+    bad_hemodynamics.arterial_compliance_l_mmhg = 0.0;
+    assert!(
+        patient
+            .set_hemodynamic_parameters(bad_hemodynamics)
+            .is_err()
+    );
+    assert_eq!(patient, before);
+    let mut p = parameters(Rhythm::NormalSinus);
+    p.respiratory.blood_volume_l = 4.0;
+    assert!(Patient::new(p, controls()).is_err());
+    let mut p = parameters(Rhythm::NormalSinus);
+    p.circulation.systemic_resistance_mmhg_min_l = 0.0;
+    assert!(Patient::new(p, controls()).is_err());
+}
+
+#[test]
+fn numerical_error_in_circulation_does_not_partially_advance_patient() {
+    let mut p = parameters(Rhythm::NormalSinus);
+    p.circulation.systemic_resistance_mmhg_min_l = 1e-320;
+    let mut patient = Patient::new(p, controls()).unwrap();
+    let before = patient.clone();
+    assert!(patient.try_sample().is_err());
+    assert_eq!(patient, before);
+}
+
+#[test]
+fn ejection_is_limited_by_the_available_venous_volume() {
+    let mut p = parameters(Rhythm::NormalSinus);
+    p.circulation.stroke_volume_l = 10.0;
+    let mut circulation = CirculationModel::new(p.circulation, p.circulation_initial).unwrap();
+    let output = circulation.advance(true).unwrap();
+    assert_eq!(output.venous_volume_l, 0.0);
+    assert!(output.ejected_volume_l > 3.2);
+    assert!((output.arterial_volume_l + output.venous_volume_l - 5.0).abs() < 1e-12);
+}
+
+#[test]
+fn ejection_strength_changes_hemodynamics_without_changing_blood_volume() {
+    let mut patient = Patient::new(parameters(Rhythm::NormalSinus), controls()).unwrap();
+    for _ in 0..15_000 {
+        patient.try_sample().unwrap();
+    }
+    let initial = patient.output();
+    let mut reference = patient.clone();
+    let mut hemodynamics = patient.circulation().parameters();
+    hemodynamics.stroke_volume_l = 0.0;
+    patient.set_hemodynamic_parameters(hemodynamics).unwrap();
+    assert_eq!(patient.output().circulation.systolic_mmhg, None);
+    for _ in 0..20_000 {
+        patient.try_sample().unwrap();
+        reference.try_sample().unwrap();
+    }
+    let reduced = patient.output();
+    assert!(reduced.cardiac.ventricular_activations > initial.cardiac.ventricular_activations);
+    assert!(
+        reduced.circulation.arterial_pressure_mmhg < initial.circulation.arterial_pressure_mmhg
+    );
+    assert!(reduced.circulation.systemic_flow_l_min < initial.circulation.systemic_flow_l_min);
+    assert!(
+        (reduced.circulation.arterial_volume_l + reduced.circulation.venous_volume_l - 5.0).abs()
+            < 1e-10
+    );
+    assert!(
+        reduced
+            .respiratory
+            .mixed_venous_blood_gas
+            .oxygen_content
+            .value
+            < reference
+                .output()
+                .respiratory
+                .mixed_venous_blood_gas
+                .oxygen_content
+                .value
+    );
+}

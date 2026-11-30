@@ -43,6 +43,7 @@ pub struct Circulation {
 }
 
 impl Circulation {
+    #[tracing::instrument(name = "circulation.new", skip_all, err(level = "WARN"))]
     pub fn new(parameters: CirculationParameters) -> Result<Self, InputError> {
         parameters.validate()?;
         let mut graph = CirculatoryGraph::adult();
@@ -59,6 +60,7 @@ impl Circulation {
         let right_coronary = graph
             .find("right coronary artery")
             .expect("adult topology includes right coronary artery");
+        tracing::info!("Circulatory system initialized");
         Ok(Self {
             parameters,
             state: parameters,
@@ -95,9 +97,15 @@ impl Circulation {
         self.elapsed += dt;
         self.state = self.parameters;
         self.graph.refresh(self.state.co);
+        tracing::trace!(
+            elapsed_ms = self.elapsed.as_millis(),
+            dt_us = dt.as_micros(),
+            "Sample refreshed"
+        );
     }
 
     /// Coupling entry point. Configured CO/BP still override the future pump model.
+    #[tracing::instrument(name = "circulation.advance", level = "trace", skip_all, fields(elapsed_ms = self.elapsed.as_millis(), dt_us = dt.as_micros()), err(level = "WARN"))]
     pub fn advance(
         &mut self,
         dt: Duration,
@@ -144,23 +152,35 @@ impl Circulation {
     }
 
     /// Validate and replace configuration; outputs change on the next sample.
+    #[tracing::instrument(
+        name = "circulation.simulation_parameters",
+        skip_all,
+        err(level = "WARN")
+    )]
     pub fn simulation_parameters(
         &mut self,
         input: CirculationParameters,
     ) -> Result<(), InputError> {
         input.validate()?;
         self.parameters = input;
+        tracing::info!("Simulation parameters updated");
         Ok(())
     }
 
     /// Direct parameter override, pending physiological intervention models.
+    #[tracing::instrument(name = "circulation.intervention", skip_all)]
     pub fn intervention(&mut self, input: CirculationParameters) -> Result<(), InputError> {
+        tracing::debug!("Intervention requested");
         self.simulation_parameters(input)
     }
 }
 use std::time::Duration;
 
 use super::{InputError, input::nonnegative};
+pub mod model;
+pub use model::{
+    CirculationModel, CirculationModelOutput, HemodynamicParameters, HemodynamicState,
+};
 
 #[cfg(test)]
 mod tests {

@@ -30,6 +30,7 @@ impl RandomSeed {
             RandomStream::ScenarioEvents => 4,
         };
         rng.set_stream(id);
+        tracing::debug!(?stream, "Random stream initialized");
         RandomSource { rng }
     }
 }
@@ -80,6 +81,12 @@ impl GaussianParameters {
 impl RandomSource {
     /// Independent Gaussian draw, clipped at bounds (not a truncated normal).
     /// Intended for per-event variability, not continuous waveform generation.
+    #[tracing::instrument(
+        name = "stochastic.gaussian",
+        level = "trace",
+        skip_all,
+        err(level = "WARN")
+    )]
     pub fn gaussian(&mut self, input: GaussianParameters) -> Result<f64, InputError> {
         input.validate()?;
         if input.standard_deviation == 0.0 {
@@ -93,6 +100,12 @@ impl RandomSource {
 
     /// Probability of at least one Poisson event over the supplied interval.
     /// This reports occurrence, not the number of events.
+    #[tracing::instrument(
+        name = "stochastic.event",
+        level = "trace",
+        skip_all,
+        err(level = "WARN")
+    )]
     pub fn event(&mut self, rate_per_second: f64, dt: Duration) -> Result<bool, InputError> {
         nonnegative("rate_per_second", rate_per_second)?;
         if rate_per_second == 0.0 || dt.is_zero() {
@@ -139,6 +152,12 @@ pub struct MeanRevertingNoise {
 }
 
 impl MeanRevertingNoise {
+    #[tracing::instrument(
+        name = "stochastic.mean_reverting.new",
+        level = "debug",
+        skip_all,
+        err(level = "WARN")
+    )]
     pub fn new(parameters: MeanRevertingParameters, initial: f64) -> Result<Self, InputError> {
         parameters.validate()?;
         if !initial.is_finite()
@@ -147,6 +166,7 @@ impl MeanRevertingNoise {
         {
             return Err(InputError { field: "initial" });
         }
+        tracing::debug!("Mean-reverting noise initialized");
         Ok(Self {
             parameters,
             value: initial,
@@ -159,6 +179,12 @@ impl MeanRevertingNoise {
 
     /// Change condition-driven noise parameters without resetting RNG state.
     /// The current value is constrained to the new bounds.
+    #[tracing::instrument(
+        name = "stochastic.mean_reverting.simulation_parameters",
+        level = "debug",
+        skip_all,
+        err(level = "WARN")
+    )]
     pub fn simulation_parameters(
         &mut self,
         input: MeanRevertingParameters,
@@ -166,6 +192,7 @@ impl MeanRevertingNoise {
         input.validate()?;
         self.parameters = input;
         self.value = input.bounds.constrain(self.value);
+        tracing::debug!("Noise parameters updated");
         Ok(())
     }
 }

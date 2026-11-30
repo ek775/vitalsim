@@ -230,6 +230,11 @@ impl RespiratoryGraph {
                 );
             }
         }
+        tracing::debug!(
+            nodes = graph.nodes.len(),
+            connections = graph.connections.len(),
+            "Respiratory graph initialized"
+        );
         graph
     }
 
