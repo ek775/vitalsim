@@ -23,6 +23,11 @@ unavailable before the first beat and decays during arrest. Systolic and
 diastolic pressures are extrema of the previous completed beat interval and
 are unavailable until the second beat; they may remain stale during arrest.
 
+In a `Patient`, optional [seeded variability](../stochastic/mod.md#patient-pattern-integration)
+scales stroke volume per effective ejection without editing baseline parameters
+or resetting completed-cycle pressure extrema. Venous-volume limits and
+conservation still apply. The standalone `advance()` remains deterministic.
+
 This is not a ventricular filling, contractility, or pulmonary circulation
 model. In the coupled patient, systemic outflow approximates pulmonary flow.
 The [anatomical graph](./graph.md) is not connected to this model. See

@@ -19,8 +19,9 @@ Dependencies are declared in [Cargo.toml](../Cargo.toml):
 | `thiserror` | Typed errors for simulation and interpreter failures |
 | `tracing`, `tracing-subscriber` | Diagnostics and configurable logging |
 
-These libraries are selected for future implementation, not used by the
-placeholder executable yet. `eframe` exposes egui through `eframe::egui`;
+Some libraries remain foundations for future implementation. The executable
+now uses `eframe` for the student monitor and the coupled physiology library;
+`eframe` exposes egui through `eframe::egui`;
 `egui_plot` 0.38 uses the matching egui 0.37 release.
 
 ## Development
@@ -36,15 +37,18 @@ OpenGL-capable graphical environment.
 ```sh
 cargo build
 cargo run
+cargo run -- --check
 cargo test
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
 
 Tests cover rhythm event sources, circulation and gas conservation, arrest,
-pressure feedback, input rejection, and anatomical graph topology. Next
+pressure feedback, input rejection, anatomical graph topology, live monitor
+readouts/rendering, and bounded history/work queues. Next
 steps include physiological validation and richer heart/lung models before
-connecting signals to the UI and adding validated LLM scenario updates.
+adding clinical instrument models and validated scenario updates. See the
+[student monitor](ui.md) for current controls and limitations.
 
 This project is intended for simulation and education, not clinical monitoring
 or medical decision-making. No physiological accuracy has been validated.

@@ -116,11 +116,14 @@ impl EcgSample {
     }
 }
 
-/// Infinite, homogeneous, isotropic conductor; no torso boundary or lung model.
+/// Homogeneous dipole projection with effective limb-root pickup sites.
+/// No explicit torso boundary, limb mesh, electrode impedance, or lung model.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TorsoModel {
     pub conductivity_s_m: f64,
-    /// Indexed by `Electrode`; axes are patient-left, inferior, anterior (meters).
+    /// Effective pickup sites indexed by `Electrode`, in meters
+    /// [patient-left, inferior, anterior]. Limb sites represent conductive
+    /// connections to the torso, not the physical wrist/ankle skin positions.
     pub electrodes_m: [[f64; 3]; 10],
 }
 
@@ -128,12 +131,12 @@ impl Default for TorsoModel {
     fn default() -> Self {
         Self {
             conductivity_s_m: 0.2,
-            // Illustrative adult coordinates, not anthropometric measurements.
+            // Illustrative effective limb roots and chest sites, not an atlas.
             electrodes_m: [
-                [-0.45, 0.35, 0.0],
-                [0.45, 0.35, 0.0],
-                [0.10, 1.05, 0.0],
-                [-0.10, 1.05, 0.0],
+                [-0.12, -0.08, 0.0],
+                [0.12, -0.08, 0.0],
+                [0.04, 0.16, 0.0],
+                [-0.04, 0.16, 0.0],
                 [-0.02, 0.0, 0.11],
                 [0.02, 0.0, 0.11],
                 [0.055, 0.0225, 0.1025],

@@ -36,7 +36,7 @@ impl RandomSeed {
 }
 
 /// Caller-owned RNG; no wall-clock seeds or global random state.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RandomSource {
     rng: ChaCha8Rng,
 }
@@ -69,7 +69,7 @@ pub struct GaussianParameters {
 }
 
 impl GaussianParameters {
-    fn validate(self) -> Result<(), InputError> {
+    pub(crate) fn validate(self) -> Result<(), InputError> {
         self.bounds.validate()?;
         if !self.mean.is_finite() || self.mean < self.bounds.min || self.mean > self.bounds.max {
             return Err(InputError { field: "mean" });

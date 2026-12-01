@@ -7,6 +7,8 @@ use vitalsim::physiology::{
     },
     circulation::{CirculationModel, HemodynamicParameters, HemodynamicState},
     respiratory::{GasModelParameters, GasModelState},
+    stochastic::RandomSeed,
+    variability::PatientVariabilityParameters,
 };
 
 fn parameters(rhythm: Rhythm) -> PatientParameters {
@@ -592,4 +594,307 @@ fn ejection_strength_changes_hemodynamics_without_changing_blood_volume() {
                 .oxygen_content
                 .value
     );
+}
+
+fn constant_variability() -> PatientVariabilityParameters {
+    let mut parameters = PatientVariabilityParameters::default();
+    parameters.autonomic_balance.standard_deviation = 0.0;
+    parameters.stroke_volume_factor.standard_deviation = 0.0;
+    parameters.respiratory_rate_factor.standard_deviation = 0.0;
+    parameters.tidal_volume_factor.standard_deviation = 0.0;
+    parameters.respiratory_sinus_arrhythmia = 0.0;
+    parameters
+}
+
+#[test]
+fn identity_variability_preserves_deterministic_outputs_and_can_be_disabled() {
+    let mut reference = Patient::new(parameters(Rhythm::NormalSinus), controls()).unwrap();
+    let mut patient = reference.clone();
+    patient
+        .set_variability(RandomSeed(42), constant_variability())
+        .unwrap();
+    for _ in 0..2_000 {
+        assert_eq!(
+            patient.try_sample().unwrap(),
+            reference.try_sample().unwrap()
+        );
+    }
+    let before = patient.output();
+    patient.disable_variability();
+    assert_eq!(patient.output(), before);
+    assert!(patient.variability().is_none());
+    assert_eq!(patient, reference);
+}
+
+#[test]
+fn seeded_variability_replays_and_changes_coupled_physiology_within_bounds() {
+    let mut patient = Patient::new(parameters(Rhythm::NormalSinus), controls()).unwrap();
+    let mut replay = patient.clone();
+    let mut other = patient.clone();
+    let distributions = PatientVariabilityParameters::default();
+    patient
+        .set_variability(RandomSeed(42), distributions)
+        .unwrap();
+    replay
+        .set_variability(RandomSeed(42), distributions)
+        .unwrap();
+    other
+        .set_variability(RandomSeed(43), distributions)
+        .unwrap();
+    let initial_parameters = patient.circulation().parameters();
+    let mut strokes = Vec::new();
+    let mut rates = Vec::new();
+    for _ in 0..8_000 {
+        let output = patient.try_sample().unwrap();
+        assert_eq!(output, replay.try_sample().unwrap());
+        other.try_sample().unwrap();
+        let variation = patient.variability().unwrap();
+        assert!((0.85..=1.15).contains(&variation.stroke_volume_factor));
+        assert!((0.85..=1.15).contains(&variation.respiratory_rate_factor));
+        assert!((0.8..=1.2).contains(&variation.tidal_volume_factor));
+        assert!(variation.autonomic_balance.abs() <= 0.1);
+        assert!(
+            (output.circulation.arterial_volume_l + output.circulation.venous_volume_l - 5.0).abs()
+                < 1e-10
+        );
+        if output.cardiac.effective_ejection {
+            strokes.push(output.circulation.ejected_volume_l);
+            assert!(
+                (output.circulation.ejected_volume_l - 0.07 * variation.stroke_volume_factor).abs()
+                    < 1e-12
+            );
+            if let Some(rate) = output.cardiac.last_ventricular_rate_bpm {
+                rates.push(rate);
+            }
+        }
+    }
+    assert_eq!(patient, replay);
+    assert_ne!(patient.output(), other.output());
+    assert_ne!(patient.variability(), other.variability());
+    assert!(strokes.windows(2).any(|pair| pair[0] != pair[1]));
+    assert!(
+        rates
+            .windows(2)
+            .any(|pair| (pair[0] - pair[1]).abs() > 0.01)
+    );
+    assert_eq!(patient.circulation().parameters(), initial_parameters);
+    assert!(patient.output().circulation.systolic_mmhg.is_some());
+}
+
+#[test]
+fn stochastic_acquisition_preserves_random_history_at_every_supported_cadence() {
+    for rate in [125, 250, 500] {
+        let mut patient = Patient::new(parameters(Rhythm::NormalSinus), controls()).unwrap();
+        patient
+            .set_variability(RandomSeed(7), PatientVariabilityParameters::default())
+            .unwrap();
+        patient.set_breath_resolved_ventilation(true);
+        let mut reference = patient.clone();
+        let mut acquisition =
+            EcgAcquisitionParameters::for_device(EcgDevice::Zoll, EcgMode::ArchivedRhythm);
+        acquisition.sample_rate_hz = rate;
+        for _ in 0..rate * 2 {
+            let acquired = patient.try_acquire(acquisition).unwrap();
+            for _ in 0..1_000 / rate {
+                reference.try_sample().unwrap();
+            }
+            assert_eq!(acquired.output, reference.output());
+        }
+        assert_eq!(patient, reference);
+    }
+}
+
+#[test]
+fn changing_respiratory_statistics_does_not_consume_cardiac_or_circulatory_randomness() {
+    let mut a = Patient::new(parameters(Rhythm::NormalSinus), controls()).unwrap();
+    let mut b = a.clone();
+    let mut distributions = PatientVariabilityParameters {
+        respiratory_sinus_arrhythmia: 0.0,
+        ..PatientVariabilityParameters::default()
+    };
+    a.set_variability(RandomSeed(13), distributions).unwrap();
+    distributions.respiratory_rate_factor.standard_deviation = 0.0;
+    distributions.tidal_volume_factor.standard_deviation = 0.0;
+    b.set_variability(RandomSeed(13), distributions).unwrap();
+    for _ in 0..3_000 {
+        let a_output = a.try_sample().unwrap();
+        let b_output = b.try_sample().unwrap();
+        assert_eq!(a_output.autonomic, b_output.autonomic);
+        assert_eq!(a_output.cardiac, b_output.cardiac);
+        assert_eq!(a_output.ecg, b_output.ecg);
+        assert_eq!(a_output.circulation, b_output.circulation);
+    }
+    assert_ne!(a.variability(), b.variability());
+    assert_ne!(a.output().respiratory, b.output().respiratory);
+}
+
+#[test]
+fn respiratory_sinus_modulation_tracks_breath_phase_and_stops_during_apnea() {
+    let mut slow = Patient::new(parameters(Rhythm::NormalSinus), controls()).unwrap();
+    let mut fast_controls = controls();
+    fast_controls.respiratory.frequency_bpm = 24.0;
+    let mut fast = Patient::new(parameters(Rhythm::NormalSinus), fast_controls).unwrap();
+    let distributions = PatientVariabilityParameters {
+        respiratory_sinus_arrhythmia: 0.05,
+        ..constant_variability()
+    };
+    slow.set_variability(RandomSeed(1), distributions).unwrap();
+    fast.set_variability(RandomSeed(1), distributions).unwrap();
+    for _ in 0..1_251 {
+        slow.try_sample().unwrap();
+    }
+    for _ in 0..626 {
+        fast.try_sample().unwrap();
+    }
+    for patient in [&slow, &fast] {
+        assert!((patient.output().autonomic.sympathetic - 0.35).abs() < 1e-10);
+        assert!((patient.output().autonomic.parasympathetic - 0.25).abs() < 1e-10);
+    }
+    let mut apnea = controls();
+    apnea.respiratory.frequency_bpm = 0.0;
+    slow.set_controls(apnea).unwrap();
+    assert_eq!(slow.try_sample().unwrap().autonomic, controls().autonomic);
+}
+
+#[test]
+fn respiratory_sinus_modulation_speeds_actual_beats_on_inspiration() {
+    let mut patient = Patient::new(parameters(Rhythm::NormalSinus), controls()).unwrap();
+    patient
+        .set_variability(
+            RandomSeed(1),
+            PatientVariabilityParameters {
+                respiratory_sinus_arrhythmia: 0.05,
+                ..constant_variability()
+            },
+        )
+        .unwrap();
+    let mut inspiratory_rates = Vec::new();
+    let mut expiratory_rates = Vec::new();
+    for _ in 0..30_000 {
+        let output = patient.try_sample().unwrap();
+        if output.cardiac.ventricular_activation
+            && let Some(rate) = output.cardiac.last_ventricular_rate_bpm
+        {
+            let phase = patient.respiratory().breath_phase();
+            if (0.15..0.40).contains(&phase) {
+                inspiratory_rates.push(rate);
+            } else if (0.65..0.90).contains(&phase) {
+                expiratory_rates.push(rate);
+            }
+        }
+    }
+    assert!(inspiratory_rates.len() >= 5 && expiratory_rates.len() >= 5);
+    let mean = |rates: &[f64]| rates.iter().sum::<f64>() / rates.len() as f64;
+    let inspiratory = mean(&inspiratory_rates);
+    let expiratory = mean(&expiratory_rates);
+    assert!(
+        inspiratory > expiratory + 2.0,
+        "{inspiratory} vs {expiratory} bpm"
+    );
+}
+
+#[test]
+fn variability_cannot_restore_arrest_apnea_or_zero_stroke() {
+    for rhythm in [
+        Rhythm::Asystole,
+        Rhythm::PulselessElectricalActivity,
+        Rhythm::VentricularFibrillation,
+        Rhythm::NormalSinus,
+    ] {
+        let mut p = parameters(rhythm);
+        if rhythm == Rhythm::NormalSinus {
+            p.circulation.stroke_volume_l = 0.0;
+        }
+        let mut input = controls();
+        input.respiratory.frequency_bpm = 0.0;
+        let mut patient = Patient::new(p, input).unwrap();
+        patient
+            .set_variability(RandomSeed(33), PatientVariabilityParameters::default())
+            .unwrap();
+        for _ in 0..2_000 {
+            let output = patient.try_sample().unwrap();
+            assert_eq!(output.circulation.ejected_volume_l, 0.0);
+            assert_eq!(output.respiratory.completed_breaths, 0);
+        }
+    }
+    let mut input = controls();
+    input.respiratory.tidal_volume_l = input.respiratory.dead_space_l;
+    input.respiratory.oxygen_consumption_mmol_min = 0.0;
+    input.respiratory.co2_production_mmol_min = 0.0;
+    let mut p = parameters(Rhythm::Asystole);
+    p.respiratory.exchange_efficiency = 0.0;
+    let mut patient = Patient::new(p, input).unwrap();
+    patient
+        .set_variability(RandomSeed(33), PatientVariabilityParameters::default())
+        .unwrap();
+    for _ in 0..1_000 {
+        let output = patient.try_sample().unwrap();
+        assert!((output.respiratory.alveolar_o2_mmhg - 100.0).abs() < 1e-10);
+        assert!((output.respiratory.alveolar_co2_mmhg - 40.0).abs() < 1e-10);
+    }
+    input.respiratory.tidal_volume_l = 1.0;
+    input.respiratory.dead_space_l = 0.1;
+    patient.set_controls(input).unwrap();
+    let mut tiny_volume = constant_variability();
+    tiny_volume.tidal_volume_factor.mean = 1e-300;
+    tiny_volume.tidal_volume_factor.bounds.min = 1e-300;
+    patient
+        .set_variability(RandomSeed(33), tiny_volume)
+        .unwrap();
+    let output = patient.try_sample().unwrap();
+    assert!((output.respiratory.alveolar_o2_mmhg - 100.0).abs() < 1e-10);
+}
+
+#[test]
+fn invalid_variability_and_failed_ejections_preserve_process_and_rng_state() {
+    let mut p = parameters(Rhythm::NormalSinus);
+    p.circulation.stroke_volume_l = f64::MAX;
+    let mut patient = Patient::new(p, controls()).unwrap();
+    let mut distributions = PatientVariabilityParameters::default();
+    distributions.stroke_volume_factor.mean = 2.0;
+    distributions.stroke_volume_factor.bounds.min = 1.9;
+    distributions.stroke_volume_factor.bounds.max = 2.1;
+    patient
+        .set_variability(RandomSeed(42), distributions)
+        .unwrap();
+    let before = patient.clone();
+    for field in 0..6 {
+        let mut invalid = distributions;
+        match field {
+            0 => invalid.autonomic_balance.standard_deviation = f64::NAN,
+            1 => invalid.respiratory_rate_factor.bounds.min = -1.0,
+            2 => invalid.tidal_volume_factor.correlation_time = std::time::Duration::ZERO,
+            3 => invalid.stroke_volume_factor.bounds.min = -1.0,
+            4 => invalid.respiratory_sinus_arrhythmia = f64::INFINITY,
+            5 => invalid.autonomic_balance.bounds.max = 2.0,
+            _ => unreachable!(),
+        }
+        assert!(patient.set_variability(RandomSeed(0), invalid).is_err());
+        assert_eq!(patient, before);
+    }
+    let mut before_failure = None;
+    for _ in 0..2_000 {
+        let before = patient.clone();
+        if let Err(error) = patient.try_sample() {
+            assert_eq!(error.field, "stroke_volume_l");
+            before_failure = Some(before);
+            break;
+        }
+    }
+    let mut reference = before_failure.expect("expected overflow after drawing a stroke factor");
+    assert_eq!(patient, reference);
+    let acquisition =
+        EcgAcquisitionParameters::for_device(EcgDevice::Zoll, EcgMode::ArchivedRhythm);
+    assert!(patient.try_acquire(acquisition).is_err());
+    assert_eq!(patient, reference);
+    let restored = parameters(Rhythm::NormalSinus).circulation;
+    patient.set_hemodynamic_parameters(restored).unwrap();
+    reference.set_hemodynamic_parameters(restored).unwrap();
+    for _ in 0..1_000 {
+        assert_eq!(
+            patient.try_sample().unwrap(),
+            reference.try_sample().unwrap()
+        );
+    }
+    assert_eq!(patient, reference);
 }

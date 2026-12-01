@@ -149,8 +149,9 @@ the same electrode potentials and obey the lead identities.
 `Patient` drives ejection from `effective_ejection`, not merely an electrical
 ventricular flag. PEA, pulseless VT, VF and ventricular flutter produce no new
 ejection. Stored pressure and passive flow can remain briefly after transition.
-Other organized beats retain the configured stroke volume; rate-dependent
-filling/hemodynamic deterioration is not modeled.
+Other organized beats retain the configured baseline stroke volume, optionally
+scaled by [seeded per-ejection variability](../stochastic/mod.md#patient-pattern-integration);
+rate-dependent filling/hemodynamic deterioration is not modeled.
 
 Applying a preset resets atrial phase, AV-block cycles, pending conduction,
 scheduled ectopy and retrograde events, but not elapsed time, chamber event

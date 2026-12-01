@@ -13,6 +13,9 @@ use super::{
 
 /// Nine sampling sites per strand, with a dipole between each adjacent pair.
 pub const STRAND_SITES: usize = 9;
+/// Engineering limits for user-supplied geometry and pending activation history.
+pub const MAX_STRANDS: usize = 128;
+pub const MAX_PENDING_WAVES_PER_STRAND: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
@@ -240,7 +243,7 @@ struct WaveformDrive {
 
 impl EcgModel {
     pub fn new(parameters: EcgModelParameters) -> Result<Self, InputError> {
-        if parameters.strands.is_empty() {
+        if parameters.strands.is_empty() || parameters.strands.len() > MAX_STRANDS {
             return Err(InputError {
                 field: "ecg_strands",
             });
@@ -399,6 +402,11 @@ impl EcgModel {
                 }
             };
             if trigger {
+                if queue.len() >= MAX_PENDING_WAVES_PER_STRAND {
+                    return Err(InputError {
+                        field: "ecg_pending_wavefronts",
+                    });
+                }
                 queue.push_back(Wavefront {
                     started: now,
                     next_site: 0,

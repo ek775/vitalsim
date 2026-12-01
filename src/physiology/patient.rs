@@ -18,6 +18,8 @@ use super::{
         BreathingControls, GasModelParameters, GasModelState, RespiratoryModel,
         RespiratoryModelOutput,
     },
+    stochastic::RandomSeed,
+    variability::{PatientVariability, PatientVariabilityParameters, PatientVariation},
 };
 
 /// Pressure feedback toward autonomic targets, using a first-order time constant.
@@ -105,6 +107,7 @@ pub struct Patient {
     respiratory: RespiratoryModel,
     controls: PatientControls,
     autonomic: CardiacControls,
+    variability: Option<PatientVariability>,
 }
 
 impl Patient {
@@ -146,6 +149,7 @@ impl Patient {
             respiratory,
             controls,
             autonomic: controls.autonomic,
+            variability: None,
         })
     }
 
@@ -162,6 +166,29 @@ impl Patient {
 
     pub fn controls(&self) -> PatientControls {
         self.controls
+    }
+
+    /// Start/reseed optional variability without resetting physiological state or time.
+    #[tracing::instrument(name = "patient.variability", skip_all, err(level = "WARN"))]
+    pub fn set_variability(
+        &mut self,
+        seed: RandomSeed,
+        parameters: PatientVariabilityParameters,
+    ) -> Result<(), InputError> {
+        let variability = PatientVariability::new(seed, parameters)?;
+        self.variability = Some(variability);
+        tracing::info!("Patient variability configured");
+        Ok(())
+    }
+
+    pub fn disable_variability(&mut self) {
+        self.variability = None;
+        tracing::info!("Patient variability disabled");
+    }
+
+    /// Generated input modulation, not measured vital signs or sensor artifacts.
+    pub fn variability(&self) -> Option<PatientVariation> {
+        self.variability.as_ref().map(PatientVariability::output)
     }
     pub fn cardiac(&self) -> &CardiacModel {
         &self.cardiac
@@ -182,6 +209,12 @@ impl Patient {
     }
     pub fn respiratory(&self) -> &RespiratoryModel {
         &self.respiratory
+    }
+
+    /// Opt into inspiratory gas wash-in without resetting phase, gases, or time.
+    pub fn set_breath_resolved_ventilation(&mut self, enabled: bool) {
+        self.respiratory.set_breath_resolved_ventilation(enabled);
+        tracing::info!(enabled, "Patient breath-resolved ventilation updated");
     }
 
     /// Replace all controls atomically; values take effect on the next step.
@@ -278,6 +311,30 @@ impl Patient {
     fn step(&mut self) -> Result<(), InputError> {
         let dt = Duration::from_millis(1);
         next_time(self.output().elapsed, dt)?;
+        let mut respiratory = self.controls.respiratory;
+        let variation = if let Some(variability) = &mut self.variability {
+            variability.advance(
+                dt,
+                self.respiratory.breath_phase(),
+                respiratory.frequency_bpm > 0.0
+                    && respiratory.tidal_volume_l > respiratory.dead_space_l,
+            )
+        } else {
+            PatientVariation::default()
+        };
+        let baseline = CardiacControls {
+            sympathetic: (self.controls.autonomic.sympathetic + variation.autonomic_balance)
+                .clamp(0.0, 1.0),
+            parasympathetic: (self.controls.autonomic.parasympathetic
+                - variation.autonomic_balance)
+                .clamp(0.0, 1.0),
+        };
+        respiratory.frequency_bpm *= variation.respiratory_rate_factor;
+        if variation.tidal_volume_factor != 1.0 {
+            respiratory.tidal_volume_l = respiratory.dead_space_l
+                + (respiratory.tidal_volume_l - respiratory.dead_space_l)
+                    * variation.tidal_volume_factor;
+        }
         self.autonomic = if let Some(reflex) = self.controls.baroreflex {
             let error =
                 reflex.target_pressure_mmhg - self.circulation.output().arterial_pressure_mmhg;
@@ -287,10 +344,8 @@ impl Patient {
                     field: "baroreflex_adjustment",
                 });
             }
-            let target_sympathetic =
-                (self.controls.autonomic.sympathetic + adjustment).clamp(0.0, 1.0);
-            let target_parasympathetic =
-                (self.controls.autonomic.parasympathetic - adjustment).clamp(0.0, 1.0);
+            let target_sympathetic = (baseline.sympathetic + adjustment).clamp(0.0, 1.0);
+            let target_parasympathetic = (baseline.parasympathetic - adjustment).clamp(0.0, 1.0);
             let weight = -(-dt.as_secs_f64() / reflex.time_constant_s).exp_m1();
             CardiacControls {
                 sympathetic: self.autonomic.sympathetic
@@ -299,18 +354,21 @@ impl Patient {
                     + weight * (target_parasympathetic - self.autonomic.parasympathetic),
             }
         } else {
-            self.controls.autonomic
+            baseline
         };
         let cardiac = self.cardiac.advance(self.autonomic)?;
         self.ecg.advance_cardiac(cardiac)?;
-        let circulation = self.circulation.advance(cardiac.effective_ejection)?;
-        self.respiratory.advance(
-            dt,
-            &self
-                .controls
-                .respiratory
-                .with_flow(circulation.systemic_flow_l_min),
-        )?;
+        let mut stroke_volume_l = self.circulation.parameters().stroke_volume_l;
+        if cardiac.effective_ejection
+            && let Some(variability) = &mut self.variability
+        {
+            stroke_volume_l *= variability.next_stroke_factor()?;
+        }
+        let circulation = self
+            .circulation
+            .advance_with_stroke_volume(cardiac.effective_ejection, stroke_volume_l)?;
+        self.respiratory
+            .advance(dt, &respiratory.with_flow(circulation.systemic_flow_l_min))?;
         Ok(())
     }
 }

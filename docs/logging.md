@@ -35,8 +35,9 @@ RUST_LOG='warn,vitalsim::physiology::patient=trace' cargo run
 cargo run 2>vitalsim.log
 ```
 
-The current executable only emits startup messages; per-system logs appear
-when the library's simulation APIs are exercised. `RUST_LOG=off` disables logs.
+The executable initializes a normal-sinus patient and opens the student monitor;
+`cargo run -- --check` exercises patient initialization without opening a window.
+Pause/resume and reset operations log accepted state changes. `RUST_LOG=off` disables logs.
 Malformed or non-Unicode `RUST_LOG` values and duplicate global subscriber
 initialization return errors rather than silently falling back. Filtering is
 configured at startup; runtime reload, log rotation, and file persistence are

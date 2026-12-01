@@ -132,22 +132,24 @@ switching presets does not retroactively reshape an existing action potential.
 
 All parameters must be finite, lengths/speeds/areas/conductivities and AP
 amplitude/times positive, and APDs longer than upstroke plus recovery.
-Start delay is nonnegative; delay plus strand transit is limited to 1 second
-to bound pending wave history in this prototype.
+Start delay is nonnegative; delay plus strand transit is limited to 1 second.
+Custom geometry is limited to 128 strands, with at most 64 pending wavefronts
+per strand. Excess geometry or pending history returns an explicit `InputError`
+without changing state; activations are not silently dropped to satisfy limits.
 
 ## Ten-electrode geometry and volume conductor
 
 Coordinates are meters in `[patient-left, inferior, anterior]` axes, relative
-to the heart region. The preset represents an illustrative supine adult.
-Standard placement means physical limb electrodes, **not** Mason-Likar torso
-substitutions. Landmarks follow the standard arrangement in [3,4]:
+to the heart region. The preset represents an illustrative supine adult with
+standard limb and chest electrodes [3,4]. `electrodes_m` contains **effective
+forward-projection sites**, not a physical skin-position atlas:
 
 | Electrode | Anatomical landmark | Model coordinate (m) |
 | --- | --- | --- |
-| RA | Right forearm | (-0.45, 0.35, 0) |
-| LA | Left forearm | (0.45, 0.35, 0) |
-| LL | Left lower leg | (0.10, 1.05, 0) |
-| RL | Right lower leg | (-0.10, 1.05, 0) |
+| RA | Right arm, represented at its torso connection | (-0.12, -0.08, 0) |
+| LA | Left arm, represented at its torso connection | (0.12, -0.08, 0) |
+| LL | Left leg, represented at its torso connection | (0.04, 0.16, 0) |
+| RL | Right leg, represented at its torso connection | (-0.04, 0.16, 0) |
 | V1 | Fourth intercostal space, right sternal border | (-0.02, 0, 0.11) |
 | V2 | Fourth intercostal space, left sternal border | (0.02, 0, 0.11) |
 | V3 | Midway between V2 and V4 | (0.055, 0.0225, 0.1025) |
@@ -155,9 +157,22 @@ substitutions. Landmarks follow the standard arrangement in [3,4]:
 | V5 | Left anterior axillary line, level with V4 | (0.15, 0.045, 0.06) |
 | V6 | Left midaxillary line, level with V4 | (0.18, 0.045, 0) |
 
-Landmarks are established; **these metric coordinates are not a measured
-anatomical atlas**. Each `TorsoModel::electrodes_m` position can be changed
-independently to investigate displacement or cable reversal.
+Landmarks are established; **these metric coordinates are illustrative reduced
+model parameters, not measured anatomy or a validated transfer function**.
+With a high-input-impedance recorder, a passive limb approximately extends the
+potential from its torso connection to the distal electrode. Evaluating a
+free-space dipole directly at a wrist or ankle incorrectly introduces a large
+distance attenuation through a medium that does not represent that limb.
+The default therefore samples effective limb roots instead; this is a coarse
+limb-conduction approximation motivated by the torso/Einthoven model in [3],
+not a finite-element torso solution.
+
+Each `TorsoModel::electrodes_m` position can be changed independently to
+investigate effective pickup displacement or cable reversal. For limb sites,
+changing these values changes the **effective root**, not the distance along a
+physical arm or leg. There is no physical limb-length or skin-contact model.
+These sites do not claim to reproduce Mason-Likar torso placement or its
+differences from standard distal electrode placement.
 
 The forward solution sums the quasi-static potential of every current dipole:
 
@@ -166,10 +181,14 @@ phi(electrode) = sum_k dot(p_k, electrode - source_k)
                       / (4*pi*sigma_torso*|electrode - source_k|^3)
 ```
 
-This is the infinite, homogeneous, isotropic volume-conductor solution [1].
+The local projection remains the infinite, homogeneous, isotropic
+volume-conductor solution [1], evaluated at the effective sites above.
 It preserves source orientation, distance dependence, conductivity scaling,
 and linear superposition. Output potentials are in mV relative to infinity.
-Coincident source/electrode positions and nonfinite/overflowing computations
+Correcting the limb potentials also changes Wilson's central terminal, so chest
+lead voltages are rederived from the same corrected reference. No per-lead
+gain, peak fitting, or time-dependent amplitude normalization is applied.
+Coincident source/pickup positions and nonfinite/overflowing computations
 are errors, not clamped values.
 
 ## Lead derivation and acquisition
@@ -201,7 +220,9 @@ must not be treated as band-limited device recordings.
 
 ## Limits and validation
 
-Tests check the analytic dipole solution (units, polarity, inverse-square
+Tests check representative normal-sinus limb/chest amplitudes against the old
+distal free-space projection, preservation of source-strength changes without
+normalization, the analytic dipole solution (units, polarity, inverse-square
 attenuation and conductivity), superposition/translation invariance, all lead
 equations, common-mode cancellation, electrode displacement/reversal, RL
 independence, conduction timing/speed, refractory block, plateau cancellation,
@@ -210,11 +231,12 @@ These establish internal behavior, **not clinical waveform accuracy**.
 
 This is prescribed activation plus membrane-gradient forward projection, not
 an ionic cell, monodomain, or bidomain solver. It omits heart/torso surfaces,
-anisotropy, blood/lung/bone conductivity differences, realistic limb conduction,
+anisotropy, blood/lung/bone conductivity differences, resolved limb conduction,
 fiber architecture, biophysical rate-dependent restitution, inter-strand coupling,
 wave collisions/reentry, ischemia, noise/contact artifacts, analog filtering,
-and ADC quantization. Treating the distal limbs as points in an infinite medium
-can substantially underestimate limb-lead amplitudes. Spatial discretization
+and ADC quantization. The effective limb roots correct an overly attenuating
+distal-point approximation, but are not patient-specific anatomy or a calibrated
+replacement for a bounded torso/limb volume conductor. Spatial discretization
 can create waveform steps; activation triggers have up to 1 ms quantization
 relative to the pacing model's internal event time. Prescribed APDs can reject
 stimuli, without feeding that tissue-level block back into mechanical ejection.

@@ -147,15 +147,24 @@ impl CirculationModel {
         &mut self,
         ventricular_activation: bool,
     ) -> Result<CirculationModelOutput, InputError> {
+        self.advance_with_stroke_volume(ventricular_activation, self.parameters.stroke_volume_l)
+    }
+
+    pub(crate) fn advance_with_stroke_volume(
+        &mut self,
+        ventricular_activation: bool,
+        stroke_volume_l: f64,
+    ) -> Result<CirculationModelOutput, InputError> {
+        nonnegative("stroke_volume_l", stroke_volume_l)?;
         let next =
             crate::physiology::coupling::next_time(self.output.elapsed, Duration::from_millis(1))?;
         let mut candidate = self.clone();
-        candidate.step(next, ventricular_activation)?;
+        candidate.step(next, ventricular_activation, stroke_volume_l)?;
         *self = candidate;
         Ok(self.output)
     }
 
-    fn step(&mut self, next: Duration, beat: bool) -> Result<(), InputError> {
+    fn step(&mut self, next: Duration, beat: bool, stroke_volume_l: f64) -> Result<(), InputError> {
         let p = self.parameters;
         let arterial = self.output.arterial_pressure_mmhg;
         let venous = self.output.venous_pressure_mmhg;
@@ -191,7 +200,7 @@ impl CirculationModel {
                 self.output.diastolic_mmhg = Some(min);
                 self.output.systolic_mmhg = Some(max);
             }
-            let stroke = p.stroke_volume_l.min(self.output.venous_volume_l);
+            let stroke = stroke_volume_l.min(self.output.venous_volume_l);
             self.output.venous_volume_l -= stroke;
             self.output.arterial_volume_l += stroke;
             self.output.ejected_volume_l = stroke;

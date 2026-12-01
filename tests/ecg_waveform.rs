@@ -3,7 +3,10 @@ use std::{f64::consts::PI, time::Duration};
 use vitalsim::physiology::cardiac::{
     EcgModel, EcgModelParameters,
     ecg::{CurrentDipole, EcgSample, Electrode, Lead, TorsoModel},
-    waveform::{ActivationTrigger, MyocardialStrand, STRAND_SITES},
+    waveform::{
+        ActivationTrigger, MAX_PENDING_WAVES_PER_STRAND, MAX_STRANDS, MyocardialStrand,
+        STRAND_SITES,
+    },
 };
 
 fn close(actual: f64, expected: f64) {
@@ -11,6 +14,29 @@ fn close(actual: f64, expected: f64) {
         (actual - expected).abs() < 1e-10,
         "expected {expected}, got {actual}"
     );
+}
+
+#[test]
+fn excessive_geometry_and_pending_activation_history_are_rejected_atomically() {
+    let mut parameters = strand_parameters();
+    parameters.strands = vec![parameters.strands[0]; MAX_STRANDS + 1];
+    assert_eq!(EcgModel::new(parameters).unwrap_err().field, "ecg_strands");
+
+    let mut parameters = strand_parameters();
+    parameters.strands[0].activation_delay_ms = 900.0;
+    let mut model = EcgModel::new(parameters).unwrap();
+    for _ in 0..MAX_PENDING_WAVES_PER_STRAND {
+        model.advance(false, true).unwrap();
+    }
+    let before = model.clone();
+    for _ in 0..100 {
+        assert_eq!(
+            model.advance(false, true).unwrap_err().field,
+            "ecg_pending_wavefronts"
+        );
+        assert_eq!(model, before);
+    }
+    model.advance(false, false).unwrap();
 }
 
 fn strand_parameters() -> EcgModelParameters {
@@ -88,6 +114,62 @@ fn forward_dipole_solution_has_correct_units_polarity_distance_and_conductivity(
     torso.conductivity_s_m *= 2.0;
     let attenuated = torso.capture(Duration::ZERO, &[source]).unwrap();
     close(attenuated.electrodes_mv[0], expected_mv / 2.0);
+}
+
+#[test]
+fn limb_root_capture_avoids_distal_free_space_attenuation_without_normalizing_leads() {
+    let mut model = EcgModel::new(EcgModelParameters::default()).unwrap();
+    let mut distal = TorsoModel::default();
+    distal.electrodes_m[..4].copy_from_slice(&[
+        [-0.45, 0.35, 0.0],
+        [0.45, 0.35, 0.0],
+        [0.10, 1.05, 0.0],
+        [-0.10, 1.05, 0.0],
+    ]);
+    let mut peaks = [0.0_f64; 12];
+    let mut distal_ii_peak = 0.0_f64;
+    for tick in 1..=2_400 {
+        let sample = model.advance(tick % 800 == 1, tick % 800 == 151).unwrap();
+        let old = distal.capture(sample.elapsed, model.sources()).unwrap();
+        distal_ii_peak = distal_ii_peak.max(old.leads_mv[Lead::II as usize].abs());
+        for (peak, voltage) in peaks.iter_mut().zip(sample.leads_mv) {
+            *peak = peak.max(voltage.abs());
+        }
+        close(
+            sample.leads_mv[Lead::II as usize],
+            sample.leads_mv[Lead::I as usize] + sample.leads_mv[Lead::III as usize],
+        );
+        // A source-strength change must still scale every lead, not be normalized away.
+        if tick == 180 {
+            let weaker: Vec<_> = model
+                .sources()
+                .iter()
+                .map(|source| CurrentDipole {
+                    moment_a_m: source.moment_a_m.map(|value| value * 0.5),
+                    ..*source
+                })
+                .collect();
+            let reduced = model
+                .parameters()
+                .torso
+                .capture(sample.elapsed, &weaker)
+                .unwrap();
+            assert!(sample.leads_mv.iter().any(|value| value.abs() > 0.01));
+            for (actual, original) in reduced.leads_mv.into_iter().zip(sample.leads_mv) {
+                close(actual, original * 0.5);
+            }
+        }
+    }
+    let ii_peak = peaks[Lead::II as usize];
+    let chest_peak = peaks[6..].iter().copied().fold(0.0_f64, f64::max);
+    eprintln!(
+        "ECG peak mV: {peaks:?}; distal II: {distal_ii_peak:.4}; II/chest: {:.3}",
+        ii_peak / chest_peak
+    );
+    assert!((0.15..2.0).contains(&ii_peak), "{peaks:?}");
+    assert!((0.15..2.0).contains(&(ii_peak / chest_peak)), "{peaks:?}");
+    assert!(ii_peak > 5.0 * distal_ii_peak);
+    assert!((peaks[Lead::I as usize] - ii_peak).abs() > 0.01);
 }
 
 #[test]

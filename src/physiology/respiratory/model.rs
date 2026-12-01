@@ -19,6 +19,7 @@ use crate::physiology::{
 const GAS_VOLUME_FACTOR: f64 = 19.341;
 // Dissolved oxygen in mmol/(L blood * mmHg); hemoglobin binding is modeled separately.
 const DISSOLVED_OXYGEN: f64 = 0.00134;
+const INSPIRATORY_FRACTION: f64 = 0.35;
 
 /// Fixed compartment and blood properties. Concentrations are in mmol/L.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -125,6 +126,7 @@ pub struct RespiratoryModel {
     blood_o2_mmol_l: f64,
     blood_co2_mmol_l: f64,
     breath_phase: f64,
+    breath_resolved_ventilation: bool,
     completed_breaths: u64,
     last_breath_seconds: Option<f64>,
     last_breath_rate_bpm: Option<f64>,
@@ -153,6 +155,7 @@ impl RespiratoryModel {
             blood_o2_mmol_l: initial.blood_o2_mmol_l,
             blood_co2_mmol_l: initial.blood_co2_mmol_l,
             breath_phase: 0.0,
+            breath_resolved_ventilation: false,
             completed_breaths: 0,
             last_breath_seconds: None,
             last_breath_rate_bpm: None,
@@ -164,6 +167,17 @@ impl RespiratoryModel {
 
     pub fn parameters(&self) -> GasModelParameters {
         self.parameters
+    }
+
+    /// Fraction of the current breath cycle, in [0, 1); frozen during apnea.
+    pub fn breath_phase(&self) -> f64 {
+        self.breath_phase
+    }
+
+    /// Apply alveolar ventilation during inspiration instead of averaging it over the cycle.
+    /// Preserves phase and gas stores; the default remains cycle-averaged ventilation.
+    pub fn set_breath_resolved_ventilation(&mut self, enabled: bool) {
+        self.breath_resolved_ventilation = enabled;
     }
 
     pub fn output(&self) -> RespiratoryModelOutput {
@@ -200,6 +214,7 @@ impl RespiratoryModel {
     fn step(&mut self, seconds: f64, controls: &BreathingControls) -> Result<(), InputError> {
         let minutes = seconds / 60.0;
         let cycles = controls.frequency_bpm * minutes;
+        let previous_phase = self.breath_phase;
         let total_phase = self.breath_phase + cycles;
         if !total_phase.is_finite() || total_phase >= u64::MAX as f64 {
             return Err(InputError {
@@ -230,8 +245,15 @@ impl RespiratoryModel {
         }
         self.breath_phase = total_phase - completed as f64;
 
-        let ventilation_l =
-            (controls.tidal_volume_l - controls.dead_space_l) * controls.frequency_bpm * minutes;
+        let ventilation_l = if self.breath_resolved_ventilation {
+            // Integrate the inspiratory window, including partial and multiple breaths.
+            let ventilated_cycles = completed as f64
+                + (self.breath_phase / INSPIRATORY_FRACTION).min(1.0)
+                - (previous_phase / INSPIRATORY_FRACTION).min(1.0);
+            (controls.tidal_volume_l - controls.dead_space_l) * ventilated_cycles
+        } else {
+            (controls.tidal_volume_l - controls.dead_space_l) * controls.frequency_bpm * minutes
+        };
         nonnegative("alveolar_ventilation", ventilation_l)?;
         let mixing = -(-ventilation_l / self.parameters.alveolar_volume_l).exp_m1();
         let capacity = self.parameters.dry_gas_pressure_mmhg * self.parameters.alveolar_volume_l

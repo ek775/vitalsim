@@ -14,11 +14,24 @@ initial conditions, and external controls.
   `set_pacing_parameters()` accepts edited/custom pacing parameters.
   `set_hemodynamic_parameters()` changes vascular properties and stroke volume
   without changing stored blood volumes. Invalid changes leave state unchanged.
+- `set_variability(seed, parameters)` enables/restarts optional seeded
+  autonomic, respiratory, and per-ejection variation; `disable_variability()`
+  restores deterministic inputs on subsequent steps. Baseline controls,
+  properties, time, and stored physiological state are preserved.
+  `variability()` reports current modulation separately from vital signs.
+  See [statistical integration](stochastic/mod.md#patient-pattern-integration).
 - `output()` gives the latest snapshot. Its `cardiac`, `circulation`, and
   `respiratory` fields contain events, pressure and flow, and gases.
   `ecg` contains experimental, unfiltered electrode potentials and twelve-lead
-  voltages from the [cardiac forward model](cardiac/waveform.md). ETCO2 and
-  pulse-oximeter sensor waveforms are not implemented.
+  voltages from the [cardiac forward model](cardiac/waveform.md).
+  The core does not implement expired-gas or pulse-oximeter sensors. The
+  [student monitor](../ui.md) adds an explicitly estimated capnogram from
+  alveolar CO2 and breath phase, plus reduced-order intermittent cuff acquisition;
+  neither is a validated physical sensor model.
+- `set_breath_resolved_ventilation(true)` opts into inspiratory gas wash-in
+  and expiratory recovery without changing gas stores, breath phase, time, or
+  RNG state. Default ventilation remains cycle-averaged; see the
+  [respiratory model](respiratory/model.md).
 
 Parameters use explicit suffixes for units; rates, volumes, pressures and
 concentrations are finite and nonnegative, compliances/resistances are positive,
@@ -127,12 +140,15 @@ ECG or device archive.
 
 The modeled patient advances in this order on every 1 ms step:
 
-1. The optional baroreflex reads the previous arterial pressure and relaxes
+1. Optional seeded variability advances autonomic and breathing inputs;
+   respiratory sinus modulation uses the current breath phase.
+   The optional baroreflex reads the previous arterial pressure and relaxes
    autonomic drive toward pressure-dependent targets.
 2. The SA/AV model advances, using that drive. Its activations drive the
    myocardial ECG sources. `effective_ejection` triggers ejection from the
    venous into the arterial reservoir; electrical activity alone does not
    create a pulse in PEA, pulseless VT, VF or ventricular flutter presets.
+   Optional per-ejection variability scales the baseline stroke volume.
 3. Pressure-driven systemic flow transfers blood back to the venous reservoir,
    conserving total circulating volume. The current average systemic outflow
    supplies the respiratory model's pulmonary flow.
@@ -142,7 +158,8 @@ The modeled patient advances in this order on every 1 ms step:
 Pressure is the nonnegative stressed volume divided by compliance. Systemic
 outflow is proportional to the positive arterial-venous pressure gradient and
 limited to prevent reversal or negative volumes in a step. Each ejection is
-the configured stroke volume, capped by available venous blood. Cardiac
+the configured stroke volume, optionally modulated by a seeded factor and
+capped by available venous blood. Cardiac
 output is estimated from ejected volume with a five-second exponential time
 constant; it is unavailable before the first beat and decays during arrest.
 Instantaneous flow is **not** a beat-averaged cardiac-output measurement. Systolic and

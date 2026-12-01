@@ -24,6 +24,14 @@ clinically validated.
 The model has one well-mixed alveolar compartment and one systemic blood
 reservoir. Alveolar ventilation is `(tidal volume - dead space) * frequency`;
 gas in that compartment approaches inspired concentrations exponentially.
+Cycle-averaged ventilation remains the default. Calling
+`set_breath_resolved_ventilation(true)` on the respiratory model or `Patient`
+instead applies that alveolar volume during the first 35% of each actual
+breath. An integrated phase window accounts for partial and multiple breaths:
+under constant controls the same alveolar volume is ventilated per full cycle,
+but inspiration dilutes CO2 and blood-gas exchange restores it during expiration.
+Changing mode preserves phase, gas stores, and time; it does not draw randomness.
+The live demo and CSV example opt into this mode; fixed reference setups do not.
 Blood passes the lung according to the supplied pulmonary flow; exchange
 approaches alveolar equilibrium with the configured efficiency and is limited
 by the gas available in each compartment. Gas removed from one compartment is
@@ -35,14 +43,17 @@ term convert between oxygen content and saturation/pressure; CO2 content
 is approximated as a linear function of partial pressure. Gas amounts use an
 ideal-gas approximation at 37 C.
 
-This is deliberately not a detailed lung, blood, or tissue model: ventilation
-is averaged rather than a breath waveform; transit delay, pH, temperature
+This is deliberately not a detailed lung, blood, or tissue model: even the
+breath-resolved option uses prescribed inspiratory timing rather than pressure,
+effort, compliance, or airway-flow mechanics. Transit delay, pH, temperature
 variation, hemoglobin chemistry, pressure regulation, and nitrogen balance
 are not modeled. In extreme states the modeled O2 and CO2 partial pressures
-can sum to more than dry gas pressure. ETCO2 is not produced, because expired
-gas and a sensor are not modeled. The blood reservoir includes all blood and
+can sum to more than dry gas pressure. The core does not produce ETCO2 or an
+expired-gas sensor waveform; the [student monitor](../../ui.md) estimates a
+capnogram from its phase and alveolar pressure. The blood reservoir includes all blood and
 is not a separate arterial and venous transport network. Results depend on
-step size; the tests check refinement for one representative configuration,
+step size; tests check phase-integrated ventilation volume and refinement in
+both modes for a representative configuration,
 not numerical accuracy for every input. Small steps and independent validation
 are required before interpreting results.
 

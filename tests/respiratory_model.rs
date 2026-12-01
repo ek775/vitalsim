@@ -213,21 +213,24 @@ fn closed_loop_accounts_for_metabolic_gas_fluxes() {
 
 #[test]
 fn representative_timestep_refinement_agrees() {
-    let initial = RespiratoryModel::new(parameters(), state()).unwrap();
-    let mut fine = initial.clone();
-    let mut coarse = initial;
-    run(&mut fine, &controls(), 10_000, 1);
-    run(&mut coarse, &controls(), 1_000, 10);
-    let fine = fine.output();
-    let coarse = coarse.output();
-    assert!((fine.alveolar_o2_mmhg - coarse.alveolar_o2_mmhg).abs() < 0.05);
-    assert!((fine.alveolar_co2_mmhg - coarse.alveolar_co2_mmhg).abs() < 0.05);
-    assert!(
-        (fine.mixed_venous_blood_gas.oxygen_content.value
-            - coarse.mixed_venous_blood_gas.oxygen_content.value)
-            .abs()
-            < 0.01
-    );
+    for breath_resolved in [false, true] {
+        let mut initial = RespiratoryModel::new(parameters(), state()).unwrap();
+        initial.set_breath_resolved_ventilation(breath_resolved);
+        let mut fine = initial.clone();
+        let mut coarse = initial;
+        run(&mut fine, &controls(), 10_000, 1);
+        run(&mut coarse, &controls(), 1_000, 10);
+        let fine = fine.output();
+        let coarse = coarse.output();
+        assert!((fine.alveolar_o2_mmhg - coarse.alveolar_o2_mmhg).abs() < 0.05);
+        assert!((fine.alveolar_co2_mmhg - coarse.alveolar_co2_mmhg).abs() < 0.05);
+        assert!(
+            (fine.mixed_venous_blood_gas.oxygen_content.value
+                - coarse.mixed_venous_blood_gas.oxygen_content.value)
+                .abs()
+                < 0.01
+        );
+    }
 }
 
 #[test]
@@ -263,4 +266,55 @@ fn metabolism_cannot_consume_more_oxygen_than_the_reservoir_contains() {
     let produced_co2 = (blood.carbon_dioxide_content.value - initial.blood_co2_mmol_l)
         * parameters().blood_volume_l;
     assert!((produced_co2 - input.co2_production_mmol_min / 6.0).abs() < 1e-8);
+}
+
+#[test]
+fn breath_resolved_ventilation_washes_in_on_inspiration_and_preserves_full_breath_volume() {
+    let mut input = controls();
+    input.pulmonary_flow_l_min = 0.0;
+    input.oxygen_consumption_mmol_min = 0.0;
+    input.co2_production_mmol_min = 0.0;
+    let mut averaged = RespiratoryModel::new(parameters(), state()).unwrap();
+    let mut resolved = averaged.clone();
+    resolved.set_breath_resolved_ventilation(true);
+    let mut fine = resolved.clone();
+    let inspired = resolved
+        .advance(Duration::from_millis(1_750), &input)
+        .unwrap();
+    let expected = 40.0 * (-(input.tidal_volume_l - input.dead_space_l) / 3.0).exp();
+    assert!((inspired.alveolar_co2_mmhg - expected).abs() < 1e-10);
+    let expired = resolved
+        .advance(Duration::from_millis(3_250), &input)
+        .unwrap();
+    assert_eq!(expired.alveolar_co2_mmhg, inspired.alveolar_co2_mmhg);
+    // A large step spanning three additional breaths must ventilate three tidal volumes.
+    resolved.advance(Duration::from_secs(15), &input).unwrap();
+    averaged.advance(Duration::from_secs(20), &input).unwrap();
+    run(&mut fine, &input, 2_000, 10);
+    for other in [&averaged, &fine] {
+        assert!(
+            (resolved.output().alveolar_co2_mmhg - other.output().alveolar_co2_mmhg).abs() < 1e-9
+        );
+        assert!(
+            (resolved.output().alveolar_o2_mmhg - other.output().alveolar_o2_mmhg).abs() < 1e-9
+        );
+    }
+}
+
+#[test]
+fn breath_resolved_expiration_has_real_co2_recovery_and_preserves_atomic_errors() {
+    let mut model = RespiratoryModel::new(parameters(), state()).unwrap();
+    model.set_breath_resolved_ventilation(true);
+    run(&mut model, &controls(), 175, 10);
+    let inspired = model.output().alveolar_co2_mmhg;
+    assert!(inspired < state().alveolar_co2_mmhg);
+    run(&mut model, &controls(), 325, 10);
+    assert!(model.output().alveolar_co2_mmhg > inspired + 1.0);
+    let before = model.clone();
+    let mut invalid = controls();
+    invalid.frequency_bpm = f64::NAN;
+    assert!(model.advance(Duration::from_millis(10), &invalid).is_err());
+    assert_eq!(model, before);
+    model.set_breath_resolved_ventilation(false);
+    assert_eq!(model.output(), before.output());
 }
