@@ -88,13 +88,14 @@ pub fn paper(ui: &mut egui::Ui, capture: &EcgCapture, gain: Gain) {
             for row in 0..6 {
                 ui.horizontal(|ui| {
                     for lead in [Lead::ALL[row], Lead::ALL[row + 6]] {
+                        let plot_height = 4.0 * gain.points_per_mv();
                         let (rect, _) = ui.allocate_exact_size(
-                            Vec2::new(plot_width + 10.0, 112.0),
+                            Vec2::new(plot_width + 10.0, plot_height + 32.0),
                             Sense::hover(),
                         );
                         let plot = Rect::from_min_size(
                             rect.min + Vec2::new(4.0, 24.0),
-                            Vec2::new(plot_width, 80.0),
+                            Vec2::new(plot_width, plot_height),
                         );
                         let painter = ui.painter().with_clip_rect(plot);
                         for index in 0..=(plot.width() / POINTS_PER_MM) as usize {
@@ -120,8 +121,8 @@ pub fn paper(ui: &mut egui::Ui, capture: &EcgCapture, gain: Gain) {
                             FontId::monospace(12.0),
                             INK,
                         );
-                        // Keep min/max in each screen column so narrow QRS peaks survive.
-                        let mut bins: Vec<Option<(Pos2, Pos2)>> =
+                        // Keep column endpoints and extrema in chronological order.
+                        let mut bins: Vec<Option<super::TraceBin>> =
                             vec![None; plot_width as usize + 1];
                         for frame in capture.samples() {
                             let x = frame.elapsed.saturating_sub(capture.started).as_secs_f32()
@@ -134,7 +135,7 @@ pub fn paper(ui: &mut egui::Ui, capture: &EcgCapture, gain: Gain) {
                             let column = (x as usize).min(bins.len() - 1);
                             super::include_extrema(&mut bins[column], point);
                         }
-                        let mut points = Vec::with_capacity(bins.len() * 2);
+                        let mut points = Vec::with_capacity(bins.len() * 4);
                         for pair in bins.into_iter().flatten() {
                             super::append_extrema(&mut points, pair);
                         }

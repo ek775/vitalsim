@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use vitalsim::physiology::cardiac::{
     AtrialSource, CardiacControls, CardiacModel, CardiacModelOutput, EcgModel, EcgModelParameters,
-    Rhythm, VentricularSource, ecg::Lead,
+    Rhythm, VentricularSource, ecg::Lead, waveform::STRAND_SITES,
 };
 
 fn neutral() -> CardiacControls {
@@ -433,11 +433,13 @@ fn conduction_and_polymorphic_presets_change_spatial_recruitment() {
     let (_, rbbb, _) = coupled(Rhythm::RightBundleBranchBlock, 3_000);
     let (_, lbbb, _) = coupled(Rhythm::LeftBundleBranchBlock, 3_000);
     assert!(
-        rbbb.last_activations()[5][8].unwrap() - normal.last_activations()[5][8].unwrap()
+        rbbb.last_activations()[5][STRAND_SITES - 1].unwrap()
+            - normal.last_activations()[5][STRAND_SITES - 1].unwrap()
             > Duration::from_millis(60)
     );
     assert!(
-        lbbb.last_activations()[4][8].unwrap() - normal.last_activations()[4][8].unwrap()
+        lbbb.last_activations()[4][STRAND_SITES - 1].unwrap()
+            - normal.last_activations()[4][STRAND_SITES - 1].unwrap()
             > Duration::from_millis(50)
     );
     for rhythm in [
@@ -456,12 +458,12 @@ fn conduction_and_polymorphic_presets_change_spatial_recruitment() {
             }
             ecg.advance_cardiac(output).unwrap();
             if last_v != Duration::ZERO && output.elapsed - last_v == Duration::from_millis(200) {
-                let signature = ecg.last_activations()[2..]
-                    .iter()
-                    .enumerate()
-                    .fold(0_u8, |bits, (index, sites)| {
-                        bits | (u8::from(sites[0] > sites[8]) << index)
-                    });
+                let signature = ecg.last_activations()[2..].iter().enumerate().fold(
+                    0_u8,
+                    |bits, (index, sites)| {
+                        bits | (u8::from(sites[0] > sites[STRAND_SITES - 1]) << index)
+                    },
+                );
                 sequences.insert(signature);
             }
         }

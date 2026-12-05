@@ -1,12 +1,17 @@
 use std::{f64::consts::PI, time::Duration};
 
-use vitalsim::physiology::cardiac::{
-    EcgModel, EcgModelParameters,
-    ecg::{CurrentDipole, EcgSample, Electrode, Lead, TorsoModel},
-    waveform::{
-        ActivationTrigger, MAX_PENDING_WAVES_PER_STRAND, MAX_STRANDS, MyocardialStrand,
-        STRAND_SITES,
+use vitalsim::physiology::{
+    cardiac::{
+        EcgModel, EcgModelParameters,
+        ecg::{CurrentDipole, EcgSample, Electrode, Lead, TorsoModel},
+        waveform::{
+            ActivationTrigger, MAX_PENDING_WAVES_PER_STRAND, MAX_STRANDS, MyocardialStrand,
+            STRAND_SITES,
+        },
     },
+    scenarios,
+    stochastic::RandomSeed,
+    variability::PatientVariabilityParameters,
 };
 
 fn close(actual: f64, expected: f64) {
@@ -58,6 +63,110 @@ fn strand_parameters() -> EcgModelParameters {
             distal_apd_ms: 200.0,
             repolarization_ms: 80.0,
         }],
+    }
+}
+
+#[test]
+fn normal_sinus_chest_st_segments_remain_near_the_tp_baseline() {
+    for variability_enabled in [false, true] {
+        let mut patient = scenarios::normal_sinus().unwrap();
+        if variability_enabled {
+            patient.set_breath_resolved_ventilation(true);
+            patient
+                .set_variability(
+                    RandomSeed(42),
+                    PatientVariabilityParameters::pronounced_respiratory(),
+                )
+                .unwrap();
+        }
+        let mut baseline = [0.0; 12];
+        let mut last_atrial = None;
+        let mut last_ventricular = None;
+        let mut st_peaks = [0.0_f64; 12];
+        let mut t_min = [0.0_f64; 12];
+        let mut t_max = [0.0_f64; 12];
+        let mut pr_peak = 0.0_f64;
+        for _ in 0..3_200 {
+            let sample = patient.try_sample().unwrap();
+            if sample.cardiac.atrial_activation {
+                last_atrial = Some(sample.elapsed);
+            }
+            if last_atrial.is_some_and(|activation| {
+                (100..=145).contains(&(sample.elapsed - activation).as_millis())
+            }) {
+                for (voltage, reference) in sample.ecg.leads_mv.iter().zip(baseline) {
+                    pr_peak = pr_peak.max((voltage - reference).abs());
+                }
+            }
+            if sample.cardiac.ventricular_activation {
+                last_ventricular = Some(sample.elapsed);
+            }
+            let Some(activation) = last_ventricular else {
+                continue;
+            };
+            let age_ms = (sample.elapsed - activation).as_millis();
+            if (400..=600).contains(&age_ms)
+                && last_atrial.is_some_and(|activation| {
+                    sample.elapsed - activation >= Duration::from_millis(240)
+                })
+            {
+                baseline = sample.ecg.leads_mv;
+            }
+            for index in 0..12 {
+                let voltage = sample.ecg.leads_mv[index] - baseline[index];
+                // Default QRS has ended by 100 ms; ventricular recovery starts after 160 ms.
+                if (100..=160).contains(&age_ms) && voltage.abs() > st_peaks[index].abs() {
+                    st_peaks[index] = voltage;
+                }
+                if (161..=400).contains(&age_ms) {
+                    t_min[index] = t_min[index].min(voltage);
+                    t_max[index] = t_max[index].max(voltage);
+                }
+            }
+        }
+        assert!(patient.output().cardiac.ventricular_activations >= 3);
+        assert!(
+            st_peaks.iter().all(|value| value.abs() < 0.001),
+            "{st_peaks:?}"
+        );
+        assert!(pr_peak < 0.001, "PR deviation: {pr_peak} mV");
+        for lead in [
+            Lead::I,
+            Lead::II,
+            Lead::V2,
+            Lead::V3,
+            Lead::V4,
+            Lead::V5,
+            Lead::V6,
+        ] {
+            let index = lead as usize;
+            assert!(t_min[index] > -0.02, "{lead:?}: {t_min:?}");
+            assert!(t_max[index] > 0.02, "{lead:?}: {t_max:?}");
+        }
+    }
+}
+
+#[test]
+fn normal_sinus_qrs_has_no_coarse_spatial_stair_steps() {
+    let mut model = EcgModel::new(EcgModelParameters::default()).unwrap();
+    let mut qrs = Vec::new();
+    for tick in 1..=260 {
+        let sample = model.advance(tick == 1, tick == 151).unwrap();
+        if (151..=251).contains(&tick) {
+            qrs.push(sample.leads_mv);
+        }
+    }
+    for lead in [Lead::III, Lead::Avl] {
+        let index = lead as usize;
+        let curvature_rms = (qrs
+            .windows(3)
+            .map(|samples| {
+                (samples[0][index] - 2.0 * samples[1][index] + samples[2][index]).powi(2)
+            })
+            .sum::<f64>()
+            / (qrs.len() - 2) as f64)
+            .sqrt();
+        assert!(curvature_rms < 0.008, "{lead:?}: {curvature_rms} mV/ms^2");
     }
 }
 
@@ -349,7 +458,9 @@ fn membrane_gradients_generate_depolarization_and_repolarization_not_plateau_vol
     for site in 0..STRAND_SITES {
         assert_eq!(
             model.last_activations()[0][site],
-            Some(Duration::from_millis(11 + site as u64 * 5))
+            Some(Duration::from_secs_f64(
+                (11.0 + 40.0 * site as f64 / (STRAND_SITES - 1) as f64) / 1_000.0
+            ))
         );
     }
 }
@@ -365,11 +476,11 @@ fn conduction_speed_controls_spatial_arrival_and_refractory_stimuli_do_not_reset
         slow.advance(false, tick == 1).unwrap();
     }
     assert_eq!(
-        fast.last_activations()[0][8],
+        fast.last_activations()[0][STRAND_SITES - 1],
         Some(Duration::from_millis(51))
     );
     assert_eq!(
-        slow.last_activations()[0][8],
+        slow.last_activations()[0][STRAND_SITES - 1],
         Some(Duration::from_millis(91))
     );
     let mut no_stimulus = fast.clone();
@@ -387,7 +498,7 @@ fn conduction_speed_controls_spatial_arrival_and_refractory_stimuli_do_not_reset
         Some(Duration::from_millis(411))
     );
     assert_eq!(
-        fast.last_activations()[0][8],
+        fast.last_activations()[0][STRAND_SITES - 1],
         Some(Duration::from_millis(451))
     );
 }
@@ -436,6 +547,13 @@ fn geometry_and_source_errors_are_explicit_and_updates_are_atomic() {
     model.set_torso(moved).unwrap();
     assert_ne!(model.output(), before.output());
     assert_eq!(model.last_activations(), before.last_activations());
+    for _ in 0..20 {
+        let sample = model.advance(false, false).unwrap();
+        assert_eq!(
+            sample,
+            moved.capture(sample.elapsed, model.sources()).unwrap()
+        );
+    }
 
     let mut parameters = strand_parameters();
     parameters.strands[0].cross_section_m2 = 1e307;
@@ -443,7 +561,17 @@ fn geometry_and_source_errors_are_explicit_and_updates_are_atomic() {
     for tick in 1..=11 {
         model.advance(false, tick == 1).unwrap();
     }
-    let before = model.clone();
-    assert!(model.advance(false, false).is_err());
-    assert_eq!(model, before);
+    let mut failed = false;
+    for _ in 0..40 {
+        let before = model.clone();
+        if model.advance(false, false).is_err() {
+            assert_eq!(model, before);
+            failed = true;
+            break;
+        }
+    }
+    assert!(
+        failed,
+        "extreme source strength must overflow during activation"
+    );
 }

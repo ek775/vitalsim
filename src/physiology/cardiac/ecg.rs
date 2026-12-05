@@ -76,6 +76,22 @@ pub struct CurrentDipole {
     pub moment_a_m: [f64; 3],
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct SourceProjection {
+    directions: [[f64; 3]; 10],
+    scales: [f64; 10],
+}
+
+impl SourceProjection {
+    pub(super) fn accumulate(&self, moment: [f64; 3], potentials: &mut [f64; 10]) {
+        for ((potential, direction), scale) in
+            potentials.iter_mut().zip(self.directions).zip(self.scales)
+        {
+            *potential += dot(moment, direction) * scale;
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EcgSample {
     pub elapsed: Duration,
@@ -152,6 +168,27 @@ impl Default for TorsoModel {
 }
 
 impl TorsoModel {
+    pub(super) fn source_projection(
+        &self,
+        position_m: [f64; 3],
+    ) -> Result<SourceProjection, InputError> {
+        finite("ecg_source_position_m", &position_m)?;
+        let mut projection = SourceProjection {
+            directions: [[0.0; 3]; 10],
+            scales: [0.0; 10],
+        };
+        for (index, position) in self.electrodes_m.iter().enumerate() {
+            let r = difference(*position, position_m);
+            let distance = norm(r);
+            positive("ecg_source_electrode_distance_m", distance)?;
+            let scale = 1_000.0 / (4.0 * PI * self.conductivity_s_m * distance.powi(2));
+            positive("ecg_forward_coefficient", scale)?;
+            projection.directions[index] = r.map(|component| component / distance);
+            projection.scales[index] = scale;
+        }
+        Ok(projection)
+    }
+
     pub fn validate(&self) -> Result<(), InputError> {
         positive("ecg_torso_conductivity_s_m", self.conductivity_s_m)?;
         for position in &self.electrodes_m {
@@ -169,17 +206,9 @@ impl TorsoModel {
         self.validate()?;
         let mut electrodes_mv = [0.0; 10];
         for source in sources {
-            finite("ecg_source_position_m", &source.position_m)?;
             finite("ecg_dipole_moment_a_m", &source.moment_a_m)?;
-            for (potential, position) in electrodes_mv.iter_mut().zip(self.electrodes_m) {
-                let r = difference(position, source.position_m);
-                let distance = norm(r);
-                positive("ecg_source_electrode_distance_m", distance)?;
-                let scale = 1_000.0 / (4.0 * PI * self.conductivity_s_m * distance.powi(2));
-                positive("ecg_forward_coefficient", scale)?;
-                let direction = r.map(|component| component / distance);
-                *potential += dot(source.moment_a_m, direction) * scale;
-            }
+            self.source_projection(source.position_m)?
+                .accumulate(source.moment_a_m, &mut electrodes_mv);
         }
         EcgSample::from_electrodes(elapsed, electrodes_mv)
     }

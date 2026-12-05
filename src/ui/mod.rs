@@ -542,6 +542,19 @@ impl MonitorApp {
             pixels_per_second,
             |sample| (trace.value(sample) - center) as f32 * factor,
         );
+        if paths
+            .iter()
+            .flatten()
+            .any(|point| point.y < plot.top() || point.y > plot.bottom())
+        {
+            painter.text(
+                Pos2::new(rect.left() + 10.0, rect.bottom() - 4.0),
+                Align2::LEFT_BOTTOM,
+                "OFF SCALE - LOWER GAIN",
+                FontId::monospace(10.0),
+                RED,
+            );
+        }
         for points in paths {
             if points.len() > 1 {
                 painter
@@ -651,7 +664,7 @@ fn trace_paths(
 ) -> [Vec<Pos2>; 2] {
     let sweep = Sweep::new(now, rect.width(), pixels_per_second);
     let columns = (rect.width().ceil() as usize).clamp(1, MAX_TRACE_COLUMNS);
-    let mut extrema: Vec<Option<(Pos2, Pos2)>> = vec![None; columns];
+    let mut extrema: Vec<Option<TraceBin>> = vec![None; columns];
     for sample in history.samples() {
         if sample.elapsed > now
             || now.saturating_sub(sample.elapsed).as_secs_f64() >= sweep.period_seconds
@@ -666,33 +679,53 @@ fn trace_paths(
         let column = (((x - rect.left()) / rect.width()) * columns as f32) as usize;
         include_extrema(&mut extrema[column.min(columns - 1)], point);
     }
-    let mut paths = [Vec::with_capacity(columns * 2), Vec::new()];
-    for pair in extrema.into_iter().flatten() {
-        let side = usize::from(pair.0.x - rect.left() > sweep.cursor);
-        append_extrema(&mut paths[side], pair);
+    let mut paths = [Vec::with_capacity(columns * 4), Vec::new()];
+    for bin in extrema.into_iter().flatten() {
+        let side = usize::from(bin.first.x - rect.left() > sweep.cursor);
+        append_extrema(&mut paths[side], bin);
     }
     paths
 }
 
-fn include_extrema(bin: &mut Option<(Pos2, Pos2)>, point: Pos2) {
+#[derive(Clone, Copy)]
+struct TraceBin {
+    first: Pos2,
+    min: Pos2,
+    max: Pos2,
+    last: Pos2,
+}
+
+fn include_extrema(bin: &mut Option<TraceBin>, point: Pos2) {
     match bin {
-        Some((min, max)) => {
-            if point.y < min.y {
-                *min = point;
+        Some(bin) => {
+            if point.y < bin.min.y {
+                bin.min = point;
             }
-            if point.y > max.y {
-                *max = point;
+            if point.y > bin.max.y {
+                bin.max = point;
             }
+            bin.last = point;
         }
-        None => *bin = Some((point, point)),
+        None => {
+            *bin = Some(TraceBin {
+                first: point,
+                min: point,
+                max: point,
+                last: point,
+            })
+        }
     }
 }
 
-fn append_extrema(points: &mut Vec<Pos2>, (a, b): (Pos2, Pos2)) {
-    if a.x <= b.x {
-        points.extend([a, b]);
-    } else {
-        points.extend([b, a]);
+fn append_extrema(points: &mut Vec<Pos2>, bin: TraceBin) {
+    let mut ordered = [bin.first, bin.min, bin.max, bin.last];
+    if bin.min.x > bin.max.x {
+        ordered.swap(1, 2);
+    }
+    for point in ordered {
+        if points.last() != Some(&point) {
+            points.push(point);
+        }
     }
 }
 
@@ -738,6 +771,23 @@ pub fn run(app: MonitorApp) -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trace_reduction_preserves_endpoints_and_turning_points_in_time_order() {
+        let original = [
+            Pos2::new(0.0, 0.0),
+            Pos2::new(0.2, -1.0),
+            Pos2::new(0.5, 1.0),
+            Pos2::new(0.9, 0.0),
+        ];
+        let mut bin = None;
+        for point in original {
+            include_extrema(&mut bin, point);
+        }
+        let mut reduced = Vec::new();
+        append_extrema(&mut reduced, bin.unwrap());
+        assert_eq!(reduced, original);
+    }
 
     #[test]
     fn generated_scenario_preconditions_and_resets_its_own_baseline() {
@@ -871,7 +921,7 @@ mod tests {
             100.0,
             |sample| sample.ecg_mv[Lead::II as usize] as f32,
         );
-        assert!(paths.iter().map(Vec::len).sum::<usize>() <= MAX_TRACE_COLUMNS * 2);
+        assert!(paths.iter().map(Vec::len).sum::<usize>() <= MAX_TRACE_COLUMNS * 4);
         assert!(
             paths
                 .iter()
@@ -932,7 +982,7 @@ mod tests {
         for gain in [app.capture_gain, Gain::Five, Gain::Twenty] {
             let mut output = ctx.run_ui(
                 egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1_320.0, 1_000.0))),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1_320.0, 3_000.0))),
                     ..Default::default()
                 },
                 |ui| capture::paper(ui, &capture, gain),
@@ -948,6 +998,19 @@ mod tests {
                 );
             }
             assert!(output.shapes.len() < 5_000);
+            for paint in &output.shapes {
+                if let Shape::Path(path) = &paint.shape
+                    && path.points.len() > 100
+                {
+                    assert!(
+                        path.points
+                            .iter()
+                            .all(|point| paint.clip_rect.contains(*point)),
+                        "normal ECG clipped at {}",
+                        gain.label()
+                    );
+                }
+            }
             assert!(
                 !ctx.tessellate(output.shapes, output.pixels_per_point)
                     .is_empty()
@@ -964,7 +1027,7 @@ mod tests {
         }
         let mut output = ctx.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1_320.0, 1_000.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1_320.0, 3_000.0))),
                 ..Default::default()
             },
             |ui| capture::paper(ui, &calibration, app.capture_gain),

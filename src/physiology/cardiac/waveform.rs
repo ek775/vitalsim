@@ -1,18 +1,20 @@
 //! Activation-arrival myocardial strands and membrane-gradient ECG sources.
 //!
 //! This is not a bidomain/ionic model or a clinically validated ECG generator.
-use std::{collections::VecDeque, time::Duration};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use crate::physiology::{InputError, coupling::next_time, input::nonnegative};
 
-use super::ecg::{CurrentDipole, EcgSample, TorsoModel, difference, finite, norm, positive};
+use super::ecg::{
+    CurrentDipole, EcgSample, SourceProjection, TorsoModel, difference, finite, norm, positive,
+};
 use super::{
     model::{AtrialSource, CardiacModelOutput, VentricularSource},
     rhythm::{Rhythm, irregular},
 };
 
-/// Nine sampling sites per strand, with a dipole between each adjacent pair.
-pub const STRAND_SITES: usize = 9;
+/// Spatial samples resolving the short upstroke, with a dipole per adjacent pair.
+pub const STRAND_SITES: usize = 65;
 /// Engineering limits for user-supplied geometry and pending activation history.
 pub const MAX_STRANDS: usize = 128;
 pub const MAX_PENDING_WAVES_PER_STRAND: usize = 64;
@@ -39,6 +41,7 @@ pub struct MyocardialStrand {
     /// Arrival at the start relative to the corresponding pacing event.
     pub activation_delay_ms: f64,
     pub conduction_velocity_m_s: f64,
+    /// Peak effective bundle area; recruitment tapers smoothly to zero at either end.
     pub cross_section_m2: f64,
     pub intracellular_conductivity_s_m: f64,
     pub action_potential_amplitude_mv: f64,
@@ -136,6 +139,16 @@ impl Default for EcgModelParameters {
         use ActivationTrigger::{Atrial, Ventricular};
         let strand = |trigger, start_m, end_m, activation_delay_ms, cross_section_m2| {
             let atrial = trigger == Atrial;
+            let transit_ms = 1_000.0 * norm(difference(end_m, start_m)) / 0.8;
+            let center = std::array::from_fn::<_, 3, _>(|axis| (start_m[axis] + end_m[axis]) / 2.0);
+            // Coordinate regional recovery centers and include conduction time in APD.
+            // The common gradient sets a left/inferior/anterior recovery orientation.
+            let recovery_ms = |position: [f64; 3]| {
+                340.0
+                    - 1_100.0 * (position[0] - center[0])
+                    - 500.0 * (position[1] - center[1])
+                    - 2_200.0 * (position[2] - center[2])
+            };
             MyocardialStrand {
                 trigger,
                 start_m,
@@ -148,8 +161,14 @@ impl Default for EcgModelParameters {
                 resting_potential_gradient_mv: 0.0,
                 action_potential_amplitude_gradient_mv: 0.0,
                 upstroke_ms: 2.0,
-                proximal_apd_ms: if atrial { 180.0 } else { 320.0 },
-                distal_apd_ms: if atrial { 180.0 } else { 240.0 },
+                // Nearly synchronous atrial recovery keeps Ta small and within QRS.
+                proximal_apd_ms: (if atrial { 230.0 } else { recovery_ms(start_m) })
+                    - activation_delay_ms,
+                distal_apd_ms: if atrial {
+                    240.0 - activation_delay_ms - transit_ms
+                } else {
+                    recovery_ms(end_m) - activation_delay_ms - transit_ms
+                },
                 repolarization_ms: if atrial { 70.0 } else { 100.0 },
             }
         };
@@ -228,6 +247,7 @@ pub struct EcgModel {
     regional_counts: Vec<u64>,
     rhythm: Rhythm,
     sources: Vec<CurrentDipole>,
+    projection: Arc<[SourceProjection]>,
     output: EcgSample,
 }
 
@@ -294,13 +314,12 @@ impl EcgModel {
             regional_counts,
             rhythm: Rhythm::NormalSinus,
             sources: Vec::new(),
+            projection: Arc::from([]),
             output: EcgSample::from_electrodes(Duration::ZERO, [0.0; 10])?,
         };
         model.update_sources(Duration::ZERO)?;
-        model.output = model
-            .parameters
-            .torso
-            .capture(Duration::ZERO, &model.sources)?;
+        model.projection = model.project_sources(model.parameters.torso)?;
+        model.output = model.capture(Duration::ZERO)?;
         Ok(model)
     }
 
@@ -324,9 +343,34 @@ impl EcgModel {
     /// Reposition electrodes/recompute capture without restarting tissue state.
     pub fn set_torso(&mut self, torso: TorsoModel) -> Result<(), InputError> {
         let output = torso.capture(self.output.elapsed, &self.sources)?;
+        let projection = self.project_sources(torso)?;
         self.parameters.torso = torso;
+        self.projection = projection;
         self.output = output;
         Ok(())
+    }
+
+    fn project_sources(&self, torso: TorsoModel) -> Result<Arc<[SourceProjection]>, InputError> {
+        self.sources
+            .iter()
+            .take(self.parameters.strands.len() * (STRAND_SITES - 1))
+            .map(|source| torso.source_projection(source.position_m))
+            .collect::<Result<_, _>>()
+    }
+
+    fn capture(&self, elapsed: Duration) -> Result<EcgSample, InputError> {
+        let mut potentials = [0.0; 10];
+        for (source, projection) in self.sources.iter().zip(self.projection.iter()) {
+            projection.accumulate(source.moment_a_m, &mut potentials);
+        }
+        // Pacing stimuli are transient extra sources, not fixed myocardial segments.
+        for source in &self.sources[self.projection.len()..] {
+            self.parameters
+                .torso
+                .source_projection(source.position_m)?
+                .accumulate(source.moment_a_m, &mut potentials);
+        }
+        EcgSample::from_electrodes(elapsed, potentials)
     }
 
     /// Advance exactly 1 ms; trigger timestamps are quantized to this boundary.
@@ -502,7 +546,7 @@ impl EcgModel {
                 });
             }
         }
-        self.output = self.parameters.torso.capture(now, &self.sources)?;
+        self.output = self.capture(now)?;
         Ok(())
     }
 
@@ -542,6 +586,7 @@ impl EcgModel {
                 // Integral of -sigma_i * grad(Vm) over the bundle segment.
                 let magnitude = strand.intracellular_conductivity_s_m
                     * strand.cross_section_m2
+                    * (16.0 * fraction.powi(2) * (1.0 - fraction).powi(2))
                     * (pair[0] - pair[1])
                     / 1_000.0;
                 finite("ecg_source_strength_a_m", &[magnitude])?;

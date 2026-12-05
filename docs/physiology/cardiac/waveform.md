@@ -55,7 +55,9 @@ unmodified normal-recruitment driver. See the complete [rhythm catalog](model.md
 ## Myocardial activation and sources
 
 The default has eight spatial strands: right/left atrial myocardium, septum,
-apical/lateral/posterior/basal LV, and RV. Each strand contains nine sites.
+apical/lateral/posterior/basal LV, and RV. Each strand contains 65 sites.
+The finer spacing resolves the 2 ms upstroke in the default geometry instead
+of moving an activation front between widely spaced source midpoints.
 Its configured trigger, start delay, length, and conduction velocity determine
 the arrival at distance `s`:
 
@@ -93,17 +95,29 @@ diagnostic ST amplitudes; symptom descriptions alone do not establish such a pat
 For each adjacent pair of sites the equivalent dipole is
 
 ```text
-p = sigma_intracellular * cross_section * (Vm_proximal - Vm_distal) * direction
+p = sigma_intracellular * area(f) * (Vm_proximal - Vm_distal) * direction
+area(f) = cross_section_m2 * 16 * f^2 * (1-f)^2
 ```
 
 `Vm` is converted from mV to V, so `p` has units A*m. This is a finite-volume
 approximation to the integral of `-sigma_i * grad(Vm)` along a bundle, with
-the dipole placed at the segment midpoint [1]. Uniform resting or plateau
+the dipole placed at the segment midpoint [1]. `f` is normalized distance along
+the strand; `cross_section_m2` is the peak effective area. The smooth recruitment
+taper avoids the box-shaped P/QRS sources of a uniform, abruptly terminated
+bundle. It is an illustrative spatial distribution, not a temporal ECG filter.
+Uniform resting or plateau
 voltages produce no dipole. Propagating depolarization creates one polarity;
 recovery creates the opposite polarity for the same recovery direction.
 Shorter distal ventricular APDs allow recovery to proceed in the reverse
 sequence, producing concordant repolarization without drawing a separate
-T-wave [2,3]. Atrial recovery is also included and can overlap QRS.
+T-wave [2,3]. The default regional recovery centers are coordinated: ventricular
+recovery end is `340 ms + dot(g, position - strand_center)`, where the illustrative
+gradient `g = (-1100, -500, -2200) ms/m` favors left/inferior/anterior recovery
+orientation. Endpoint APDs subtract **both** recruitment delay and conduction
+time from this recovery end, rather than assigning unrelated regional clocks.
+Atrial recovery ends at 230-240 ms after the atrial event, with a much smaller
+spatial dispersion, so Ta remains small and overlaps the default QRS rather
+than depressing the PR baseline.
 
 Default assumptions are explicit and editable in `EcgModelParameters`:
 
@@ -111,8 +125,9 @@ Default assumptions are explicit and editable in `EcgModelParameters`:
 | --- | --- |
 | Myocardial propagation speed | 0.8 m/s |
 | Transmembrane excursion / upstroke | 110 mV / 2 ms |
-| Atrial proximal/distal APD / recovery ramp | 180/180 ms / 70 ms |
-| Ventricular proximal/distal APD / recovery ramp | 320/240 ms / 100 ms |
+| Spatial resolution / effective area | 65 sites; smooth taper from zero to configured peak |
+| Atrial APD / recovery ramp | Derived from 230-240 ms recovery end; 70 ms ramp |
+| Ventricular APD / recovery ramp | Derived from coordinated regional recovery; 100 ms ramp |
 | Effective intracellular / torso conductivity | 0.2 / 0.2 S/m |
 
 The approximate AP amplitude, duration, conduction speed, septal-first,
@@ -121,6 +136,9 @@ sequence follow the qualitative physiology in [2,3]. **The numerical strand
 coordinates, cross sections, delays, AP shapes/APD gradients and conductivities
 are illustrative model choices, not fitted measurements from those sources.**
 Regional dipole superposition determines lead morphology and amplitude.
+Fixed source/electrode projection geometry is cached and shared across atomic
+state clones; moving electrodes rebuilds the cache. Voltages still equal direct
+projection of the exposed dipoles, including transient pacing sources.
 
 Rhythm presets select per-wave recruitment: ectopic foci choose the nearer
 strand endpoint as the propagation origin, wide ventricular events reduce
@@ -230,6 +248,39 @@ the electrical model on every internal step. **Bandwidth settings remain
 metadata: no high/low-pass or anti-alias filters are applied.** These snapshots
 must not be treated as band-limited device recordings.
 
+The monitor and six-second paper capture use the same raw 1,000 Hz ECG.
+Screen reduction preserves each column's first sample, extrema in time order,
+and last sample; it does not join extrema while discarding the column boundaries.
+Paper rows reserve +/-2 mV at the selected common gain. Live traces report
+off-scale clipping rather than silently changing gain. No high-pass filtering,
+baseline subtraction, independent lead gains, or ST flattening is applied.
+
+## Normal-reference comparison
+
+The normal preset was compared qualitatively with LITFL's normal twelve-lead
+example and normal-waveform/ST descriptions [6-8], not fitted to one person's
+recording. Targets are smooth P/QRS recruitment, a QRS under 100 ms, a quiet
+PR/TP reference and isoelectric ST plateau, and predominantly upright T waves
+in I, II and V2-V6. III/aVL/V1 polarity can vary normally; a negative S wave in
+V1-V3 is not itself ST depression. All leads must retain their shared electrode
+derivation rather than being corrected independently.
+
+A reproducible raw comparison uses `cargo run --example simulate -- 4 42`,
+aligning the second QRS to its ventricular event. At 1,000 Hz:
+
+| Check | Earlier nine-site source | Refined source |
+| --- | --- | --- |
+| III QRS second-difference RMS | 0.0450 mV/sample^2 | 0.0021 mV/sample^2 |
+| aVL QRS second-difference RMS | 0.0364 mV/sample^2 | 0.0019 mV/sample^2 |
+| Maximum II PR departure from TP baseline | 0.1624 mV | Below 0.001 mV |
+| V1-V3 ST, 100-160 ms after ventricular event | Near zero despite blocky QRS appearance | Below 0.001 mV |
+
+Second-difference RMS measures discrete stair-stepping, not clinical noise or
+diagnostic quality. Regression tests also check these baseline/morphology
+properties with physiological variability enabled, selecting TP samples only
+after recovery and outside the next P wave. Paper rendering is checked at all
+three gains for normal-signal clipping and amplitude preservation.
+
 ## Limits and validation
 
 Tests check representative normal-sinus limb/chest amplitudes against the old
@@ -238,7 +289,8 @@ normalization, the analytic dipole solution (units, polarity, inverse-square
 attenuation and conductivity), superposition/translation invariance, all lead
 equations, common-mode cancellation, electrode displacement/reversal, RL
 independence, conduction timing/speed, refractory block, plateau cancellation,
-repolarization, rhythm coupling, arrest decay, and atomic error handling.
+repolarization, normal-reference morphology, chronological screen reduction,
+rhythm coupling, arrest decay, and atomic error handling.
 These establish internal behavior, **not clinical waveform accuracy**.
 
 This is prescribed activation plus membrane-gradient forward projection, not
@@ -252,7 +304,7 @@ replacement for a bounded torso/limb volume conductor. Spatial discretization
 can create waveform steps; activation triggers have up to 1 ms quantization
 relative to the pacing model's internal event time. Prescribed APDs can reject
 stimuli, without feeding that tissue-level block back into mechanical ejection.
-No reference ECG data have been fitted or clinically validated.
+No recorded reference ECG samples have been fitted or clinically validated.
 
 ## Internet references
 
@@ -273,6 +325,14 @@ No reference ECG data have been fitted or clinically validated.
    Electrophysiology](https://ccl.medunigraz.at/ep_modeling.html):
    distinctions between bidomain, eikonal and reaction-eikonal approaches.
    This implementation uses only a much simpler strand arrival-time approach.
+6. LITFL, [Normal Sinus Rhythm](https://litfl.com/normal-sinus-rhythm-ecg-library/):
+   normal rhythm criteria and example twelve-lead recording.
+7. LITFL, [The ST Segment](https://litfl.com/st-segment-ecg-library/):
+   the isoelectric segment begins at the end of S, not at its negative peak.
+8. The Cardiovascular, [Characteristics of the normal ECG](https://cardvasc.org/docs/books/the-ecg-book/introduction-to-ecg-interpretation-2/ecg-normal-p-wave-qrs-complex-st-segment-t-wave-j-point):
+   normal intervals, T-wave polarity and the distinction between PR/TP baseline,
+   QRS, ST and repolarization.
 
-References consulted November 30, 2026. They ground the mechanisms and lead
-definitions, not the accuracy of this implementation or its numerical defaults.
+Source/lead references consulted November 30, 2026; normal morphology comparison
+December 5, 2026. They ground mechanisms and qualitative targets, not clinical
+accuracy of the implementation or its numerical defaults.

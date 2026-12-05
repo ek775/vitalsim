@@ -372,11 +372,18 @@ fn ecg_capture_changes_and_failed_acquisition_preserve_patient_state() {
     for _ in 0..795 {
         patient.try_sample().unwrap();
     }
-    let before = patient.clone();
     let acquisition =
         EcgAcquisitionParameters::for_device(EcgDevice::Lifepak35, EcgMode::ArchivedRhythm);
-    assert!(patient.try_acquire(acquisition).is_err());
-    assert_eq!(patient, before);
+    let mut failed = false;
+    for _ in 0..20 {
+        let before = patient.clone();
+        if patient.try_acquire(acquisition).is_err() {
+            assert_eq!(patient, before);
+            failed = true;
+            break;
+        }
+    }
+    assert!(failed, "extreme source strength must fail acquisition");
 }
 
 #[test]
