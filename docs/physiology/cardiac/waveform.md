@@ -74,9 +74,21 @@ eikonal/bidomain equation.
 At each activated site, a prescribed transmembrane excursion rises smoothly
 from zero to its amplitude, remains on a plateau, then smoothly returns to
 zero. The rise/recovery ramps use `3*u^2 - 2*u^3` for `u` clamped to 0..1.
-The spatially uniform resting voltage cancels from the gradient and is omitted.
+The spatially uniform healthy resting voltage cancels from the gradient and is omitted.
 Action-potential duration (APD, measured to complete recovery) interpolates
 between the proximal and distal values.
+
+Two optional signed strand parameters, both zero by default, describe
+distal-minus-proximal voltage differences in mV:
+`resting_potential_gradient_mv` adds a linearly varying resting voltage, and
+`action_potential_amplitude_gradient_mv` varies the AP excursion along the
+strand. The distal AP amplitude must remain positive. Resting gradients
+contribute diastolic injury currents; AP amplitude gradients change the plateau
+relative to the resting segment, producing ST-like deviations through the same
+source projection as every other part of the ECG. These parameters allow
+qualitative regional injury patterns without inventing independent lead offsets.
+They do **not** model coronary perfusion, evolving infarction, or calibrated
+diagnostic ST amplitudes; symptom descriptions alone do not establish such a pattern.
 
 For each adjacent pair of sites the equivalent dipole is
 

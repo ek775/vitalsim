@@ -3,7 +3,10 @@ use crate::physiology::{InputError, input::nonnegative};
 use std::time::Duration;
 
 /// Volumes are liters, compliances L/mmHg, and resistance mmHg*min/L.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct HemodynamicParameters {
     pub arterial_compliance_l_mmhg: f64,
     pub venous_compliance_l_mmhg: f64,
@@ -36,7 +39,10 @@ impl HemodynamicParameters {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct HemodynamicState {
     pub arterial_volume_l: f64,
     pub venous_volume_l: f64,

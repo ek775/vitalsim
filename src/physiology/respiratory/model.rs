@@ -22,7 +22,10 @@ const DISSOLVED_OXYGEN: f64 = 0.00134;
 const INSPIRATORY_FRACTION: f64 = 0.35;
 
 /// Fixed compartment and blood properties. Concentrations are in mmol/L.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct GasModelParameters {
     pub alveolar_volume_l: f64,
     pub blood_volume_l: f64,
@@ -56,7 +59,10 @@ impl GasModelParameters {
 }
 
 /// Initial state; subsequently gas amounts change only through modeled fluxes.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct GasModelState {
     pub alveolar_o2_mmhg: f64,
     pub alveolar_co2_mmhg: f64,
@@ -167,6 +173,19 @@ impl RespiratoryModel {
 
     pub fn parameters(&self) -> GasModelParameters {
         self.parameters
+    }
+
+    pub fn state(&self) -> GasModelState {
+        GasModelState {
+            alveolar_o2_mmhg: self.alveolar_pressure(self.alveolar_o2_mmol),
+            alveolar_co2_mmhg: self.alveolar_pressure(self.alveolar_co2_mmol),
+            blood_o2_mmol_l: self.blood_o2_mmol_l,
+            blood_co2_mmol_l: self.blood_co2_mmol_l,
+        }
+    }
+
+    pub fn breath_resolved_ventilation(&self) -> bool {
+        self.breath_resolved_ventilation
     }
 
     /// Fraction of the current breath cycle, in [0, 1); frozen during apnea.

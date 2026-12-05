@@ -5,8 +5,8 @@ use super::model::PacingParameters;
 
 macro_rules! rhythms {
     ($($variant:ident => $name:literal),+ $(,)?) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum Rhythm { $($variant),+ }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+        pub enum Rhythm { $(#[serde(rename = $name)] $variant),+ }
 
         impl Rhythm {
             pub const ALL: [Self; [$(stringify!($variant)),+].len()] = [$(Self::$variant),+];

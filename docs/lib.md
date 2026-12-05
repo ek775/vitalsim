@@ -9,8 +9,9 @@ Dependencies are declared in [Cargo.toml](../Cargo.toml):
 | `eframe` | Cross-platform egui monitor UI, with OpenGL rendering and Linux X11/Wayland support |
 | `egui_plot` | Scrolling EKG and other vital-sign waveform plots |
 | `tokio` | Async LLM requests, timers, and channels between application components |
-| `reqwest` | JSON-over-HTTPS requests to a future LLM provider, using Rustls |
+| `reqwest` | JSON-over-HTTPS structured scenario requests to Ollama, using Rustls |
 | `serde`, `serde_json` | Structured scenario parameters and JSON request/response handling |
+| `schemars` | Generate the agent's complete JSON schema from typed patient configuration |
 | `ode_solvers` | Numerical integration of physiological differential equations |
 | `petgraph` | Anatomical graph validation, reachability tests, and traversal ordering |
 | `uom` | Unit-safe physical quantities using double-precision SI units |

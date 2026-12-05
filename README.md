@@ -4,7 +4,7 @@ VitalSim is an early-stage Rust project for simulating patient physiology for
 training. It currently provides an experimental coupled cardiac, circulation,
 and respiratory library with an initial twelve-lead ECG forward model,
 opt-in seeded physiological variability, a student-facing portable ECG monitor,
-and a runnable headless CSV example. The scenario interpreter is not implemented.
+and an Ollama-backed training-scenario interpreter.
 
 **The models and rhythm presets are not clinically validated. Do not use
 VitalSim for clinical monitoring or medical decision-making.**
@@ -35,6 +35,68 @@ This is a teaching profile, not a population-normal variability claim;
 the generic variability defaults remain gentle.
 `cargo run -- --check` initializes the same physiological scenario without
 requiring a display.
+
+## Scenario agent
+
+```sh
+cargo run -- --scenario "Sinus tachycardia with breathing at 24 breaths/min"
+cargo run --example agent -- "Atrial fibrillation, breathing at 18 breaths/min"
+```
+
+The backend currently uses the hardcoded Ollama server
+`https://cachyos-x8664-1.tailb546ea.ts.net/ollama` and `gpt-oss:20b`.
+Your machine needs access to that server through the tailnet. Scenario prompts
+and the current patient configuration are sent to it. The native UI waits for generation
+before opening; the headless `agent` example prints validated scenario JSON and
+checks one simulated second without opening a window.
+
+The agent receives a generated schema for all patient configuration groups:
+
+| Group | Controls |
+| --- | --- |
+| `rhythm`, `pacing` | All 61 presets, SA/escape rates, AV conduction/delay/refractory timing, autonomic gains |
+| `autonomic`, `baroreflex` | Sympathetic/parasympathetic drive; enable/disable feedback, pressure target, gain, time constant |
+| `respiratory` | Rate, tidal/dead-space volumes, inspired O2/CO2 fractions, O2 consumption and CO2 production |
+| `hemodynamics` | Arterial/venous compliance and unstressed volumes, systemic resistance, stroke volume |
+| `gas_exchange` | Alveolar/blood volumes, dry-gas pressure, hemoglobin, O2 affinity/Hill coefficient, CO2 capacity, exchange efficiency |
+| `initial_circulation`, `initial_gases` | Conserved compartment volumes, initial alveolar pressures and blood gas stores |
+| `ecg` | Torso conductivity/electrode positions; complete myocardial geometry, conduction, AP amplitude/duration/recovery and regional resting/AP voltage gradients |
+| `variability` | Enable/disable, seed, bounded distributions and correlation times, respiratory sinus modulation |
+| `breath_resolved_ventilation` | Inspiratory wash-in versus cycle-averaged ventilation |
+
+Omitted/null controls preserve existing inputs, but agent responses must select
+at least one concrete parameter. Empty/all-null responses and empty nested
+updates are rejected. Normal training patients should receive plausible
+individual baseline differences and/or gentle seeded variability, informed by supplied
+demographics; missing demographics are not invented. These are illustrative
+teaching assumptions, not a calibrated demographic model.
+Most groups accept partial field updates, so the model need not repeat
+unchanged values. Enabling baroreflex or variability uses complete parameter
+objects supplied in the schema/current configuration. `ecg.strand_updates`
+can edit individual indexed strands without repeating their unchanged fields
+or the entire geometry. The original top-level
+`respiratory_rate_bpm`, `tidal_volume_l`, and `inspired_o2_fraction` aliases
+remain supported; conflicting aliases/groups are errors.
+
+Structured output is validated against the patient API and applied atomically
+before monitor preconditioning. Gas properties, initial conditions, and
+myocardial changes require simulation time zero; existing live setters preserve
+time and state for pacing, controls, hemodynamics, and electrode geometry.
+Blood and circulation volumes must remain consistent. Invalid parameters,
+network failures, and incomplete model output are explicit errors.
+
+Regional voltage gradients create **illustrative ST-like changes through the
+ECG source projection**, not arbitrary per-lead offsets. This is not a
+validated ischemia/infarction or coronary-perfusion model, nor does it provide
+calibrated lead-level ST amplitudes. Symptoms alone do not mandate an abnormal
+ECG. Measured vitals still emerge from physiology, not direct display settings.
+
+There are no drug tools, timed events, chat UI, or autonomous ongoing patient
+control yet. Generated scenarios start from the fixed normal-sinus baseline;
+variability is disabled unless requested. Monitor reset replays the generated
+baseline and random state.
+
+## Headless simulation
 
 The example runs ten simulated seconds with seed 42, without wall-clock
 pacing, and writes raw 1,000 Hz ECG and physiological snapshots to CSV.
@@ -68,4 +130,5 @@ Documentation follows the source module layout:
 
 The anatomical graphs are not yet connected to the patient model. Statistical
 primitives now drive optional patient input variation, not sensor artifacts or
-clinically fitted rhythm distributions. The interpreter remains a placeholder.
+clinically fitted rhythm distributions. Generated scenarios are not clinically
+validated.

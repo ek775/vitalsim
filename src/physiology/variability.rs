@@ -11,7 +11,10 @@ use super::{
 };
 
 /// Illustrative, editable distributions; bounds clip rather than truncate draws.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct PatientVariabilityParameters {
     /// Add to sympathetic drive and subtract from parasympathetic drive.
     pub autonomic_balance: MeanRevertingParameters,
@@ -121,6 +124,8 @@ impl Default for PatientVariation {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PatientVariability {
+    seed: RandomSeed,
+    parameters: PatientVariabilityParameters,
     autonomic: MeanRevertingNoise,
     respiratory_rate: MeanRevertingNoise,
     tidal_volume: MeanRevertingNoise,
@@ -185,6 +190,8 @@ impl PatientVariability {
             ..PatientVariation::default()
         };
         Ok(Self {
+            seed,
+            parameters,
             autonomic,
             respiratory_rate,
             tidal_volume,
@@ -216,6 +223,10 @@ impl PatientVariability {
         self.output.tidal_volume_factor =
             self.tidal_volume.sample(dt, &mut self.respiratory_random);
         self.output
+    }
+
+    pub(crate) fn configuration(&self) -> (RandomSeed, PatientVariabilityParameters) {
+        (self.seed, self.parameters)
     }
 
     pub(crate) fn next_stroke_factor(&mut self) -> Result<f64, InputError> {

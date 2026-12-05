@@ -23,7 +23,10 @@ use super::{
 };
 
 /// Pressure feedback toward autonomic targets, using a first-order time constant.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct BaroreflexParameters {
     pub target_pressure_mmhg: f64,
     pub gain_per_mmhg: f64,
@@ -55,7 +58,10 @@ pub struct PatientParameters {
 }
 
 /// External breathing and metabolic inputs. Pulmonary flow comes from circulation.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct RespiratoryControls {
     pub frequency_bpm: f64,
     pub tidal_volume_l: f64,
@@ -189,6 +195,12 @@ impl Patient {
     /// Generated input modulation, not measured vital signs or sensor artifacts.
     pub fn variability(&self) -> Option<PatientVariation> {
         self.variability.as_ref().map(PatientVariability::output)
+    }
+
+    pub fn variability_configuration(&self) -> Option<(RandomSeed, PatientVariabilityParameters)> {
+        self.variability
+            .as_ref()
+            .map(PatientVariability::configuration)
     }
     pub fn cardiac(&self) -> &CardiacModel {
         &self.cardiac

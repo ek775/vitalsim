@@ -86,8 +86,11 @@ pub struct MonitorApp {
 
 impl MonitorApp {
     pub fn new() -> Result<Self, InputError> {
-        let model = MonitorModel::resting_demo()?;
-        Ok(Self {
+        Ok(Self::from_model(MonitorModel::resting_demo()?))
+    }
+
+    pub fn from_model(model: MonitorModel) -> Self {
+        Self {
             initial: model.clone(),
             model,
             last_tick: Instant::now(),
@@ -99,7 +102,7 @@ impl MonitorApp {
             failure: None,
             capture_open: false,
             capture_gain: Gain::Ten,
-        })
+        }
     }
 
     fn reset(&mut self) {
@@ -107,7 +110,7 @@ impl MonitorApp {
         self.failure = None;
         self.capture_open = false;
         self.last_tick = Instant::now();
-        tracing::info!("Monitor reset to preconditioned resting scenario");
+        tracing::info!("Monitor reset to preconditioned initial scenario");
     }
 
     fn toggle_pause(&mut self) {
@@ -154,7 +157,11 @@ impl MonitorApp {
                                 ui.add_space(8.0);
                                 ui.label("No clinical alarms. ECG defaults to fixed 10 mm/mV with a common gain across leads; raw amplitudes are not normalized. Screen millimeters and source voltages are not clinically calibrated. Capnography is an illustrative estimate from alveolar CO2 and breath phase, not measured expired gas or arterial PaCO2. ETCO2 is the duration-weighted expiratory plateau, not the whole-wave average.");
                                 ui.label("NIBP is held between 12 s cuff cycles, five simulated minutes apart; its age is shown even after a failed cycle. Other measurements expire when stale. The scenario is preconditioned for 30 s. Memory is limited to 12 s of live history and one 6 s ECG capture. Pause also stops acquisition timers.");
-                                ui.label("Pronounced respiratory sinus variation is enabled (roughly 25 bpm peak-to-peak), with correlated breathing-rate/depth changes and beat-to-beat stroke-volume variation. CO2 pressure follows the gas balance, not independent display noise. Reset replays seed 42. This is a teaching profile, not fitted population statistics.");
+                                if self.model.variability_enabled() {
+                                    ui.label("Seeded physiological variability is enabled. Configured distributions modulate actual autonomic drive, breathing, and stroke volume, not independent display noise. Reset replays the initial scenario and random state. These are teaching profiles, not fitted population statistics.");
+                                } else {
+                                    ui.label("Physiological variability is disabled. Reset replays the initial scenario inputs.");
+                                }
                             }
                         });
         self.capture_window(ui.ctx());
@@ -179,7 +186,7 @@ impl MonitorApp {
                         .color(Color32::WHITE),
                 );
                 ui.label(
-                    RichText::new("STUDENT VIEW  /  RESTING ADULT")
+                    RichText::new("STUDENT VIEW  /  SIMULATED ADULT")
                         .size(10.0)
                         .color(MUTED),
                 );
@@ -731,6 +738,34 @@ pub fn run(app: MonitorApp) -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_scenario_preconditions_and_resets_its_own_baseline() {
+        let mut patient = crate::physiology::scenarios::normal_sinus().unwrap();
+        crate::interpreter::Scenario {
+            explanation: "Tachycardia and faster breathing".into(),
+            rhythm: Some("Sinus tachycardia".into()),
+            respiratory_rate_bpm: Some(24.0),
+            tidal_volume_l: None,
+            inspired_o2_fraction: None,
+            ..crate::interpreter::Scenario::default()
+        }
+        .apply(&mut patient)
+        .unwrap();
+        patient.set_breath_resolved_ventilation(true);
+        let mut app = MonitorApp::from_model(MonitorModel::from_patient(patient).unwrap());
+        assert!(!app.model.variability_enabled());
+        assert!(app.model.vitals().heart_rate_bpm.unwrap() > 100.0);
+        assert!((app.model.vitals().respiratory_rate_bpm.unwrap() - 24.0).abs() < 0.1);
+        let initial = app.model.output();
+        app.model
+            .advance_wall_time(Duration::from_millis(100))
+            .unwrap();
+        assert!(app.model.output().elapsed > initial.elapsed);
+        app.reset();
+        assert_eq!(app.model.output(), initial);
+        assert!(app.model.vitals().heart_rate_bpm.unwrap() > 100.0);
+    }
 
     #[test]
     fn monitor_renders_at_supported_and_constrained_sizes_without_advancing_physiology() {

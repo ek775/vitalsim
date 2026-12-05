@@ -42,7 +42,10 @@ pub struct RandomSource {
 }
 
 /// Bounds use the same units as the affected signal.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct Bounds {
     pub min: f64,
     pub max: f64,
@@ -61,7 +64,10 @@ impl Bounds {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct GaussianParameters {
     pub mean: f64,
     pub standard_deviation: f64,
@@ -117,7 +123,10 @@ impl RandomSource {
 }
 
 /// Bounded Ornstein-Uhlenbeck-style variability around a condition-driven mean.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct MeanRevertingParameters {
     pub mean: f64,
     /// Unbounded process's long-run standard deviation, in signal units.

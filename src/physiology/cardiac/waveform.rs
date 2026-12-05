@@ -17,7 +17,10 @@ pub const STRAND_SITES: usize = 9;
 pub const MAX_STRANDS: usize = 128;
 pub const MAX_PENDING_WAVES_PER_STRAND: usize = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
 #[repr(usize)]
 pub enum ActivationTrigger {
     Atrial,
@@ -25,7 +28,10 @@ pub enum ActivationTrigger {
 }
 
 /// A lumped myocardial bundle; propagation follows distance / velocity.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct MyocardialStrand {
     pub trigger: ActivationTrigger,
     pub start_m: [f64; 3],
@@ -36,6 +42,12 @@ pub struct MyocardialStrand {
     pub cross_section_m2: f64,
     pub intracellular_conductivity_s_m: f64,
     pub action_potential_amplitude_mv: f64,
+    /// Distal minus proximal resting voltage, relative to healthy tissue (mV).
+    #[serde(default)]
+    pub resting_potential_gradient_mv: f64,
+    /// Distal minus proximal AP excursion (mV); creates a regional plateau gradient.
+    #[serde(default)]
+    pub action_potential_amplitude_gradient_mv: f64,
     pub upstroke_ms: f64,
     /// Duration to full recovery at each end, interpolated along the strand.
     pub proximal_apd_ms: f64,
@@ -79,6 +91,18 @@ impl MyocardialStrand {
             "ecg_action_potential_amplitude_mv",
             self.action_potential_amplitude_mv,
         )?;
+        finite(
+            "ecg_resting_potential_gradient_mv",
+            &[self.resting_potential_gradient_mv],
+        )?;
+        finite(
+            "ecg_action_potential_amplitude_gradient_mv",
+            &[self.action_potential_amplitude_gradient_mv],
+        )?;
+        positive(
+            "ecg_distal_action_potential_amplitude_mv",
+            self.action_potential_amplitude_mv + self.action_potential_amplitude_gradient_mv,
+        )?;
         positive("ecg_upstroke_ms", self.upstroke_ms)?;
         positive("ecg_repolarization_ms", self.repolarization_ms)?;
         positive("ecg_proximal_apd_ms", self.proximal_apd_ms)?;
@@ -100,7 +124,8 @@ impl MyocardialStrand {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct EcgModelParameters {
     pub torso: TorsoModel,
     pub strands: Vec<MyocardialStrand>,
@@ -120,6 +145,8 @@ impl Default for EcgModelParameters {
                 cross_section_m2,
                 intracellular_conductivity_s_m: 0.2,
                 action_potential_amplitude_mv: 110.0,
+                resting_potential_gradient_mv: 0.0,
+                action_potential_amplitude_gradient_mv: 0.0,
                 upstroke_ms: 2.0,
                 proximal_apd_ms: if atrial { 180.0 } else { 320.0 },
                 distal_apd_ms: if atrial { 180.0 } else { 240.0 },
@@ -492,8 +519,10 @@ impl EcgModel {
             let length = norm(displacement);
             let direction = displacement.map(|value| value / length);
             let voltages: [f64; STRAND_SITES] = std::array::from_fn(|site| {
+                let fraction = site as f64 / (STRAND_SITES - 1) as f64;
+                let resting = strand.resting_potential_gradient_mv * fraction;
                 let Some(activation) = activations[site] else {
-                    return 0.0;
+                    return resting;
                 };
                 let age_ms = now.saturating_sub(activation).as_secs_f64() * 1_000.0;
                 let shape = shapes[site];
@@ -501,7 +530,9 @@ impl EcgModel {
                 let recovery_start = (strand.apd_ms(site) - strand.repolarization_ms) * shape.apd;
                 let recovery =
                     smooth_step((age_ms - recovery_start) / (strand.repolarization_ms * shape.apd));
-                strand.action_potential_amplitude_mv * shape.amplitude * rise * (1.0 - recovery)
+                let amplitude = strand.action_potential_amplitude_mv
+                    + strand.action_potential_amplitude_gradient_mv * fraction;
+                resting + amplitude * shape.amplitude * rise * (1.0 - recovery)
             });
             for (segment, pair) in voltages.windows(2).enumerate() {
                 let fraction = (segment as f64 + 0.5) / (STRAND_SITES - 1) as f64;

@@ -118,7 +118,10 @@ impl EcgSample {
 
 /// Homogeneous dipole projection with effective limb-root pickup sites.
 /// No explicit torso boundary, limb mesh, electrode impedance, or lung model.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct TorsoModel {
     pub conductivity_s_m: f64,
     /// Effective pickup sites indexed by `Electrode`, in meters

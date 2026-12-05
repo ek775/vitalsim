@@ -73,6 +73,11 @@ pub struct MonitorModel {
 }
 
 impl MonitorModel {
+    /// Precondition an explicitly configured patient before displaying measurements.
+    pub fn from_patient(patient: Patient) -> Result<Self, InputError> {
+        Self::precondition(patient)
+    }
+
     /// Reproducible live demo with breathing-linked and stochastic physiological variation.
     pub fn resting_demo() -> Result<Self, InputError> {
         let mut patient = scenarios::normal_sinus()?;
@@ -118,6 +123,10 @@ impl MonitorModel {
 
     pub fn output(&self) -> PatientOutput {
         self.patient.output()
+    }
+
+    pub fn variability_enabled(&self) -> bool {
+        self.patient.variability().is_some()
     }
 
     pub fn history(&self) -> &WaveHistory {

@@ -8,7 +8,10 @@ use super::rhythm::irregular;
 pub use super::rhythm::{Rhythm, RhythmParseError};
 
 /// Rates are bpm, times are milliseconds, and autonomic gains are dimensionless.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct PacingParameters {
     /// Selects interval, conduction, ectopy, waveform, and perfusion behavior.
     pub rhythm: Rhythm,
@@ -42,7 +45,10 @@ impl PacingParameters {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(deny_unknown_fields)]
 pub struct CardiacControls {
     pub sympathetic: f64,
     pub parasympathetic: f64,

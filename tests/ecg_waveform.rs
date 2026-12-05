@@ -51,12 +51,66 @@ fn strand_parameters() -> EcgModelParameters {
             cross_section_m2: 0.001,
             intracellular_conductivity_s_m: 0.2,
             action_potential_amplitude_mv: 110.0,
+            resting_potential_gradient_mv: 0.0,
+            action_potential_amplitude_gradient_mv: 0.0,
             upstroke_ms: 2.0,
             proximal_apd_ms: 300.0,
             distal_apd_ms: 200.0,
             repolarization_ms: 80.0,
         }],
     }
+}
+
+#[test]
+fn regional_voltage_gradients_create_projected_st_shifts_not_per_lead_offsets() {
+    let record = |gradient| {
+        let mut parameters = strand_parameters();
+        parameters.strands[0].resting_potential_gradient_mv = 5.0;
+        parameters.strands[0].action_potential_amplitude_gradient_mv = gradient;
+        let mut model = EcgModel::new(parameters).unwrap();
+        let resting = model.output();
+        let mut plateau = resting;
+        for tick in 1..=500 {
+            let sample = model.advance(false, tick == 1).unwrap();
+            if tick == 100 {
+                plateau = sample;
+                let projected = model
+                    .parameters()
+                    .torso
+                    .capture(sample.elapsed, model.sources())
+                    .unwrap();
+                assert_eq!(sample, projected);
+                close(
+                    sample.leads_mv[Lead::II as usize],
+                    sample.leads_mv[Lead::I as usize] + sample.leads_mv[Lead::III as usize],
+                );
+            }
+        }
+        for (recovered, original) in model.output().leads_mv.into_iter().zip(resting.leads_mv) {
+            close(recovered, original);
+        }
+        std::array::from_fn::<_, 12, _>(|index| plateau.leads_mv[index] - resting.leads_mv[index])
+    };
+    let healthy = record(0.0);
+    let positive = record(20.0);
+    let negative = record(-20.0);
+    assert!(positive.iter().any(|value| value.abs() > 0.001));
+    for index in 0..12 {
+        close(healthy[index], 0.0);
+        close(positive[index], -negative[index]);
+    }
+}
+
+#[test]
+fn regional_voltage_gradients_reject_nonfinite_and_nonpositive_excursions() {
+    for gradient in [f64::NAN, f64::INFINITY, -110.0, -200.0] {
+        let mut parameters = strand_parameters();
+        parameters.strands[0].action_potential_amplitude_gradient_mv = gradient;
+        assert!(EcgModel::new(parameters).is_err());
+    }
+    let mut parameters = strand_parameters();
+    parameters.strands[0].resting_potential_gradient_mv = f64::NAN;
+    assert!(EcgModel::new(parameters).is_err());
 }
 
 #[test]

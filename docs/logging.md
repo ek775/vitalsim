@@ -21,12 +21,20 @@ fields. ANSI coloring is disabled for readable redirected logs.
 | `TRACE` | Per-step patient samples |
 
 Default filtering is `warn,vitalsim=info`: normal operation does not log every
-millisecond or dump patient parameters. Operation spans correlate nested
+millisecond or dump the complete patient state. Operation spans correlate nested
 patient/system calls. Sampling fields explicitly label simulated elapsed
 milliseconds and step microseconds; the line timestamp is wall-clock time.
 Patient-level errors are logged at instrumented public operation boundaries,
 not repeatedly in low-level validators. Standalone model methods return errors
 without necessarily emitting logs.
+
+After validating an LLM response, the interpreter emits an `INFO` event,
+`LLM scenario parameters selected`, with a `parameters` JSON field containing
+the chosen controls and values. Null fields and empty parameter groups are
+omitted; zero and false values are retained. Empty/all-null agent responses are
+rejected before this event is emitted. This records the validated proposal
+before the caller applies it, not a second application. The prompt and free-text explanation are not
+included in this parameter log.
 
 ```sh
 cargo run
