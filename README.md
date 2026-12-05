@@ -66,9 +66,12 @@ The agent receives a generated schema for all patient configuration groups:
 
 Omitted/null controls preserve existing inputs, but agent responses must select
 at least one concrete parameter. Empty/all-null responses and empty nested
-updates are rejected. Normal training patients should receive plausible
-individual baseline differences and/or gentle seeded variability, informed by supplied
-demographics; missing demographics are not invented. These are illustrative
+updates are rejected. Every agent response must enable bounded physiological
+variability with an explicit reproducible seed and at least one active noise
+process or respiratory sinus modulation. Missing, disabled, or all-constant
+profiles are rejected. Normal patients also receive plausible individual
+baseline differences informed by supplied demographics; missing demographics
+are not invented. These are illustrative
 teaching assumptions, not a calibrated demographic model.
 Most groups accept partial field updates, so the model need not repeat
 unchanged values. Enabling baroreflex or variability uses complete parameter
@@ -92,8 +95,8 @@ calibrated lead-level ST amplitudes. Symptoms alone do not mandate an abnormal
 ECG. Measured vitals still emerge from physiology, not direct display settings.
 
 There are no drug tools, timed events, chat UI, or autonomous ongoing patient
-control yet. Generated scenarios start from the fixed normal-sinus baseline;
-variability is disabled unless requested. Monitor reset replays the generated
+control yet. Generated scenarios start from the normal-sinus baseline with the
+agent-selected seeded variability enabled. Monitor reset replays the generated
 baseline and random state.
 
 ## Headless simulation

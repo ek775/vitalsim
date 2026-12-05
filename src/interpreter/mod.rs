@@ -84,14 +84,21 @@ impl OllamaAgent {
                         vitals as actual simulator measurements. \
                         Never return an empty, all-null, or explanation-only parameter set, including \
                         for otherwise healthy patients. Always select concrete supported inputs. \
-                        Give normal patients plausible individual baseline differences and/or gentle bounded \
+                        EVERY response must include variability with mode='enabled', an explicit \
+                        reproducible integer seed, and complete bounded parameters. Never omit \
+                        variability, return null, or disable it. Use the supplied gentle default \
+                        variability parameters unless the presented case calls for another profile. \
+                        Include at least one nonzero standard deviation with non-degenerate bounds \
+                        or nonzero respiratory sinus modulation; an all-constant profile is invalid. \
+                        Keep variation physiologically plausible and bounded around the intended \
+                        baseline targets, including in otherwise normal patients. \
+                        Give normal patients plausible individual baseline differences and bounded \
                         physiological variability, tailored to demographics the user actually provides \
                         (such as age, sex, or body size). Treat these as illustrative teaching assumptions, \
                         not a calibrated demographic model or a reason to invent disease. If demographics \
                         are absent, do not invent them; use the supplied gentle default variability \
-                        parameters with an explicit reproducible seed. Unless the user explicitly \
-                        requests fixed inputs, individualize baseline controls and/or enable seeded \
-                        variability rather than returning an identical healthy baseline with no variation. \
+                        parameters with an explicit reproducible seed. Requested baseline values \
+                        remain the centers/targets of the bounded variation, not a reason to omit it. \
                         This is unvalidated educational software, not medical advice. \
                         For training scenarios, symptomatic patients should generally \
                         present with plausible abnormalities consistent with their symptoms unless \
@@ -187,6 +194,15 @@ impl OllamaAgent {
                 "LLM must select at least one concrete scenario parameter".into(),
             ));
         }
+        if !scenario
+            .variability
+            .as_ref()
+            .is_some_and(VariabilitySetting::has_variation)
+        {
+            return Err(AgentError::Response(
+                "LLM must enable bounded, seeded variability with nonzero variation".into(),
+            ));
+        }
         scenario.apply(&mut patient.clone())?;
         let mut parameters = serde_json::to_value(&scenario)?;
         if let Value::Object(fields) = &mut parameters {
@@ -242,6 +258,16 @@ fn scenario_schema() -> Value {
         }
     }
     let mut schema = schemars::schema_for!(Scenario).to_value();
+    schema["properties"]["variability"] = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["mode", "seed", "parameters"],
+        "properties": {
+            "mode": { "type": "string", "const": "enabled" },
+            "seed": { "type": "integer", "minimum": 0, "maximum": u64::MAX },
+            "parameters": { "$ref": "#/$defs/PatientVariabilityParameters" }
+        }
+    });
     explicit_fields(&mut schema);
     schema
 }
@@ -256,7 +282,16 @@ mod tests {
     };
 
     use super::*;
-    use crate::physiology::{cardiac::Rhythm, scenarios};
+    use crate::physiology::{
+        cardiac::Rhythm, scenarios, variability::PatientVariabilityParameters,
+    };
+
+    fn variability() -> VariabilitySetting {
+        VariabilitySetting::Enabled {
+            seed: 42,
+            parameters: PatientVariabilityParameters::default(),
+        }
+    }
 
     fn scenario() -> Scenario {
         Scenario {
@@ -265,6 +300,7 @@ mod tests {
             respiratory_rate_bpm: Some(24.0),
             tidal_volume_l: None,
             inspired_o2_fraction: Some(0.4),
+            variability: Some(variability()),
             ..Scenario::default()
         }
     }
@@ -428,6 +464,20 @@ mod tests {
             context["scenario"],
             "Sinus tachycardia, RR 24, inspired oxygen 40%"
         );
+        let mut first = patient.clone();
+        let mut replay = patient;
+        scenario.apply(&mut first).unwrap();
+        scenario.apply(&mut replay).unwrap();
+        assert_eq!(
+            first.variability_configuration(),
+            Some((
+                crate::physiology::stochastic::RandomSeed(42),
+                PatientVariabilityParameters::default()
+            ))
+        );
+        for _ in 0..200 {
+            assert_eq!(first.try_sample().unwrap(), replay.try_sample().unwrap());
+        }
     }
 
     #[tokio::test]
@@ -444,7 +494,8 @@ mod tests {
                 "index": 4,
                 "parameters": { "action_potential_amplitude_gradient_mv": -20.0 }
             }] },
-            "breath_resolved_ventilation": false
+            "breath_resolved_ventilation": false,
+            "variability": variability()
         });
         let (agent, server) =
             mock_response("200 OK", chat_response(&content.to_string()).to_string());
@@ -513,7 +564,8 @@ mod tests {
                 "index": 0,
                 "parameters": { "activation_delay_ms": 5.0, "upstroke_ms": null }
             }] },
-            "breath_resolved_ventilation": false
+            "breath_resolved_ventilation": false,
+            "variability": variability()
         });
         let (agent, server) =
             mock_response("200 OK", chat_response(&content.to_string()).to_string());
@@ -555,7 +607,8 @@ mod tests {
                 "ecg": { "strand_updates": [{
                     "index": 0, "parameters": { "activation_delay_ms": 5.0 }
                 }] },
-                "breath_resolved_ventilation": false
+                "breath_resolved_ventilation": false,
+                "variability": variability()
             })
         );
         assert!(!output.contains("EXPLANATION_NOT_FOR_PARAMETER_LOG"));
@@ -638,17 +691,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejects_missing_disabled_and_inactive_variability() {
+        let mut constant = PatientVariabilityParameters::default();
+        constant.autonomic_balance.standard_deviation = 0.0;
+        constant.stroke_volume_factor.standard_deviation = 0.0;
+        constant.respiratory_rate_factor.standard_deviation = 0.0;
+        constant.tidal_volume_factor.standard_deviation = 0.0;
+        constant.respiratory_sinus_arrhythmia = 0.0;
+        let mut collapsed = constant;
+        collapsed.stroke_volume_factor.standard_deviation = 0.1;
+        collapsed.stroke_volume_factor.bounds.min = 1.0;
+        collapsed.stroke_volume_factor.bounds.max = 1.0;
+        for variability in [
+            None,
+            Some(VariabilitySetting::Disabled),
+            Some(VariabilitySetting::Enabled {
+                seed: 42,
+                parameters: constant,
+            }),
+            Some(VariabilitySetting::Enabled {
+                seed: 42,
+                parameters: collapsed,
+            }),
+        ] {
+            let proposal = Scenario {
+                variability,
+                ..scenario()
+            };
+            let (agent, server) = mock_response(
+                "200 OK",
+                chat_response(&serde_json::to_string(&proposal).unwrap()).to_string(),
+            );
+            assert!(matches!(
+                agent.interpret("A resting training patient", &scenarios::normal_sinus().unwrap()).await,
+                Err(AgentError::Response(reason)) if reason.contains("bounded, seeded variability")
+            ));
+            server.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn explicit_zero_and_false_are_concrete_parameter_choices() {
         let mut patient = scenarios::normal_sinus().unwrap();
         patient.set_breath_resolved_ventilation(true);
         for content in [
             json!({
                 "explanation": "Explicit zero sympathetic drive",
-                "autonomic": { "sympathetic": 0.0 }
+                "autonomic": { "sympathetic": 0.0 },
+                "variability": variability()
             }),
             json!({
                 "explanation": "Explicitly disable breath-resolved ventilation",
-                "breath_resolved_ventilation": false
+                "breath_resolved_ventilation": false,
+                "variability": variability()
             }),
         ] {
             let (agent, server) =

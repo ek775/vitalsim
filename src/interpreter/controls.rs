@@ -144,6 +144,7 @@ pub struct Scenario {
     /// Initial alveolar pressures and blood gas stores. Changes require time zero.
     pub initial_gases: Option<GasStateUpdate>,
     pub ecg: Option<EcgSetting>,
+    /// Agent responses must enable bounded variability with an explicit seed.
     pub variability: Option<VariabilitySetting>,
     pub breath_resolved_ventilation: Option<bool>,
 }
@@ -163,6 +164,35 @@ pub enum VariabilitySetting {
         seed: u64,
         parameters: PatientVariabilityParameters,
     },
+}
+
+impl VariabilitySetting {
+    pub(super) fn has_variation(&self) -> bool {
+        let Self::Enabled { parameters, .. } = self else {
+            return false;
+        };
+        parameters.respiratory_sinus_arrhythmia > 0.0
+            || [
+                (
+                    parameters.autonomic_balance.standard_deviation,
+                    parameters.autonomic_balance.bounds,
+                ),
+                (
+                    parameters.stroke_volume_factor.standard_deviation,
+                    parameters.stroke_volume_factor.bounds,
+                ),
+                (
+                    parameters.respiratory_rate_factor.standard_deviation,
+                    parameters.respiratory_rate_factor.bounds,
+                ),
+                (
+                    parameters.tidal_volume_factor.standard_deviation,
+                    parameters.tidal_volume_factor.bounds,
+                ),
+            ]
+            .into_iter()
+            .any(|(deviation, bounds)| deviation > 0.0 && bounds.min < bounds.max)
+    }
 }
 
 /// Electrode geometry can change live; myocardial changes require time zero.
