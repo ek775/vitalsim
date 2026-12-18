@@ -14,7 +14,13 @@ use super::{
 };
 
 /// Spatial samples resolving the short upstroke, with a dipole per adjacent pair.
-pub const STRAND_SITES: usize = 65;
+///
+/// The resolution sets both staircase granularity of propagating activation and
+/// fidelity of regional gradients: doubling it halves the spatial step between
+/// adjacent dipoles and quadruples their count, approximating the continuous
+/// wavefront far more faithfully. Each strand's conduction-transit time is
+/// distributed over the finer grid without change.
+pub const STRAND_SITES: usize = 129;
 /// Engineering limits for user-supplied geometry and pending activation history.
 pub const MAX_STRANDS: usize = 128;
 pub const MAX_PENDING_WAVES_PER_STRAND: usize = 64;
