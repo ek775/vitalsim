@@ -369,7 +369,7 @@ impl Patient {
             baseline
         };
         let cardiac = self.cardiac.advance(self.autonomic)?;
-        self.ecg.advance_cardiac(cardiac)?;
+        self.ecg.advance_cardiac_in_place(cardiac)?;
         let mut stroke_volume_l = self.circulation.parameters().stroke_volume_l;
         if cardiac.effective_ejection
             && let Some(variability) = &mut self.variability
