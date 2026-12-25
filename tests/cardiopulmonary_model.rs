@@ -319,6 +319,24 @@ fn numerical_error_in_circulation_does_not_partially_advance_patient() {
 }
 
 #[test]
+fn patient_ecg_matches_public_cardiac_driven_updates() {
+    let mut patient = Patient::new(parameters(Rhythm::NormalSinus), controls()).unwrap();
+    let mut ecg = patient.ecg().clone();
+    for rhythm in [
+        Rhythm::NormalSinus,
+        Rhythm::VentricularFibrillation,
+        Rhythm::DualChamberPaced,
+    ] {
+        patient.set_rhythm(rhythm).unwrap();
+        for _ in 0..1_000 {
+            let output = patient.try_sample().unwrap();
+            assert_eq!(output.ecg, ecg.advance_cardiac(output.cardiac).unwrap());
+        }
+        assert_eq!(patient.ecg(), &ecg);
+    }
+}
+
+#[test]
 fn patient_waveforms_follow_pacing_events_and_decay_after_arrest() {
     for rhythm in [
         Rhythm::NormalSinus,
@@ -384,6 +402,17 @@ fn ecg_capture_changes_and_failed_acquisition_preserve_patient_state() {
         }
     }
     assert!(failed, "extreme source strength must fail acquisition");
+
+    let mut failed = false;
+    for _ in 0..20 {
+        let before = patient.clone();
+        if patient.try_sample().is_err() {
+            assert_eq!(patient, before);
+            failed = true;
+            break;
+        }
+    }
+    assert!(failed, "extreme source strength must fail sampling");
 }
 
 #[test]

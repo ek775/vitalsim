@@ -14,7 +14,13 @@ use super::{
 };
 
 /// Spatial samples resolving the short upstroke, with a dipole per adjacent pair.
-pub const STRAND_SITES: usize = 65;
+///
+/// The resolution sets both staircase granularity of propagating activation and
+/// fidelity of regional gradients: doubling the number of segments halves the
+/// spacing between adjacent dipoles and doubles their count, approximating the
+/// wavefront far more faithfully. Each strand's conduction-transit time is
+/// distributed over the finer grid without change.
+pub const STRAND_SITES: usize = 129;
 /// Engineering limits for user-supplied geometry and pending activation history.
 pub const MAX_STRANDS: usize = 128;
 pub const MAX_PENDING_WAVES_PER_STRAND: usize = 64;
@@ -394,6 +400,19 @@ impl EcgModel {
         &mut self,
         cardiac: CardiacModelOutput,
     ) -> Result<EcgSample, InputError> {
+        let drive = self.cardiac_drive(cardiac)?;
+        self.advance_drive(drive)
+    }
+
+    pub(crate) fn advance_cardiac_in_place(
+        &mut self,
+        cardiac: CardiacModelOutput,
+    ) -> Result<(), InputError> {
+        let drive = self.cardiac_drive(cardiac)?;
+        self.step(drive)
+    }
+
+    fn cardiac_drive(&self, cardiac: CardiacModelOutput) -> Result<WaveformDrive, InputError> {
         if cardiac.elapsed != next_time(self.output.elapsed, Duration::from_millis(1))?
             || cardiac.atrial_activation != cardiac.atrial_source.is_some()
             || cardiac.ventricular_activation != cardiac.ventricular_source.is_some()
@@ -405,7 +424,7 @@ impl EcgModel {
         if let Some(rate) = cardiac.last_ventricular_rate_bpm {
             positive("ecg_ventricular_rate_bpm", rate)?;
         }
-        self.advance_drive(WaveformDrive {
+        Ok(WaveformDrive {
             rhythm: cardiac.rhythm,
             atrial: cardiac.atrial_source,
             ventricular: cardiac.ventricular_source,

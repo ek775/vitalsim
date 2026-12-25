@@ -2,7 +2,7 @@ use std::{f64::consts::PI, time::Duration};
 
 use vitalsim::physiology::{
     cardiac::{
-        EcgModel, EcgModelParameters,
+        AtrialSource, CardiacModel, EcgModel, EcgModelParameters, Rhythm, VentricularSource,
         ecg::{CurrentDipole, EcgSample, Electrode, Lead, TorsoModel},
         waveform::{
             ActivationTrigger, MAX_PENDING_WAVES_PER_STRAND, MAX_STRANDS, MyocardialStrand,
@@ -42,6 +42,34 @@ fn excessive_geometry_and_pending_activation_history_are_rejected_atomically() {
         assert_eq!(model, before);
     }
     model.advance(false, false).unwrap();
+}
+
+#[test]
+fn cardiac_driven_ecg_rolls_back_after_partial_step_failure() {
+    let mut parameters = strand_parameters();
+    parameters.strands[0].activation_delay_ms = 900.0;
+    let mut atrial = parameters.strands[0];
+    atrial.trigger = ActivationTrigger::Atrial;
+    parameters.strands.insert(0, atrial);
+    let mut model = EcgModel::new(parameters).unwrap();
+    let mut cardiac = CardiacModel::new(Rhythm::NormalSinus.parameters())
+        .unwrap()
+        .output();
+    cardiac.ventricular_activation = true;
+    cardiac.ventricular_source = Some(VentricularSource::ConductedAtrial);
+    for tick in 1..=MAX_PENDING_WAVES_PER_STRAND {
+        cardiac.elapsed = Duration::from_millis(tick as u64);
+        model.advance_cardiac(cardiac).unwrap();
+    }
+    let before = model.clone();
+    cardiac.elapsed += Duration::from_millis(1);
+    cardiac.atrial_activation = true;
+    cardiac.atrial_source = Some(AtrialSource::Sinus);
+    assert_eq!(
+        model.advance_cardiac(cardiac).unwrap_err().field,
+        "ecg_pending_wavefronts"
+    );
+    assert_eq!(model, before);
 }
 
 fn strand_parameters() -> EcgModelParameters {

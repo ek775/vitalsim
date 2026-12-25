@@ -55,7 +55,7 @@ unmodified normal-recruitment driver. See the complete [rhythm catalog](model.md
 ## Myocardial activation and sources
 
 The default has eight spatial strands: right/left atrial myocardium, septum,
-apical/lateral/posterior/basal LV, and RV. Each strand contains 65 sites.
+apical/lateral/posterior/basal LV, and RV. Each strand contains 129 sites.
 The finer spacing resolves the 2 ms upstroke in the default geometry instead
 of moving an activation front between widely spaced source midpoints.
 Its configured trigger, start delay, length, and conduction velocity determine
@@ -125,7 +125,7 @@ Default assumptions are explicit and editable in `EcgModelParameters`:
 | --- | --- |
 | Myocardial propagation speed | 0.8 m/s |
 | Transmembrane excursion / upstroke | 110 mV / 2 ms |
-| Spatial resolution / effective area | 65 sites; smooth taper from zero to configured peak |
+| Spatial resolution / effective area | 129 sites; smooth taper from zero to configured peak |
 | Atrial APD / recovery ramp | Derived from 230-240 ms recovery end; 70 ms ramp |
 | Ventricular APD / recovery ramp | Derived from coordinated regional recovery; 100 ms ramp |
 | Effective intracellular / torso conductivity | 0.2 / 0.2 S/m |
