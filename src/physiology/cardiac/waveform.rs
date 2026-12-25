@@ -16,8 +16,8 @@ use super::{
 /// Spatial samples resolving the short upstroke, with a dipole per adjacent pair.
 ///
 /// The resolution sets both staircase granularity of propagating activation and
-/// fidelity of regional gradients: doubling it halves the spatial step between
-/// adjacent dipoles and quadruples their count, approximating the continuous
+/// fidelity of regional gradients: doubling the number of segments halves the
+/// spacing between adjacent dipoles and doubles their count, approximating the
 /// wavefront far more faithfully. Each strand's conduction-transit time is
 /// distributed over the finer grid without change.
 pub const STRAND_SITES: usize = 129;
