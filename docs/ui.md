@@ -56,7 +56,11 @@ selectable seed, while retaining its independent physiological setup.
 
 The monitor has a selectable ECG lead, a second chest-lead trace, and an
 **estimated capnogram**. There is no arterial-line trace. Every ECG lead comes
-from the same engine-generated electrode potentials.
+from the same engine-generated electrode potentials, and at rest carries mild
+simulated sensor artifacts (per-lead broadband noise, slow baseline wander, and
+occasional motion bursts) calibrated against measured MIT-BIH/NST bands; these
+are display/sensor realism, not physiology, and can be removed through the
+interpreter's `ecg.artifacts` scenario field.
 
 | Readout | Source | Approximate resting display |
 | --- | --- | --- |

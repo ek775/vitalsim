@@ -5,8 +5,8 @@ use super::{
     InputError,
     acquisition::{EcgAcquisitionParameters, PatientAcquisition},
     cardiac::{
-        CardiacControls, CardiacModel, CardiacModelOutput, EcgModel, EcgModelParameters,
-        PacingParameters, Rhythm,
+        CardiacControls, CardiacModel, CardiacModelOutput, EcgArtifactParameters, EcgModel,
+        EcgModelParameters, PacingParameters, Rhythm,
         ecg::{EcgSample, TorsoModel},
     },
     circulation::{
@@ -216,6 +216,26 @@ impl Patient {
         tracing::info!("Patient ECG capture geometry updated");
         Ok(())
     }
+
+    /// Enable or reseed optional sensor artifacts on published ECG voltages.
+    ///
+    /// Artifacts use their own random stream and never alter pacing, pressure,
+    /// gas exchange, or variability. Disabling returns to raw voltages without
+    /// resetting physiology or time.
+    #[tracing::instrument(name = "patient.ecg_artifacts", skip_all, err(level = "WARN"))]
+    pub fn set_ecg_artifacts(
+        &mut self,
+        seed: RandomSeed,
+        parameters: EcgArtifactParameters,
+    ) -> Result<(), InputError> {
+        self.ecg.set_artifacts(seed, parameters)?;
+        Ok(())
+    }
+
+    pub fn disable_ecg_artifacts(&mut self) {
+        self.ecg.disable_artifacts();
+    }
+
     pub fn circulation(&self) -> &CirculationModel {
         &self.circulation
     }

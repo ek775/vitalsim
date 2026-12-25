@@ -162,6 +162,9 @@ impl MonitorApp {
                                 } else {
                                     ui.label("Physiological variability is disabled. Reset replays the initial scenario inputs.");
                                 }
+                                if self.model.ecg_artifacts_enabled() {
+                                    ui.label("Mild sensor artifacts (electrode noise, baseline wander, occasional motion) are applied to displayed ECG voltages from a seeded stream, matching typical real-monitor recordings. They never alter physiology; reset replays them.");
+                                }
                             }
                         });
         self.capture_window(ui.ctx());

@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 use crate::physiology::{
     BaroreflexParameters, Patient, PatientParameters, RespiratoryControls,
     cardiac::{
-        CardiacControls, PacingParameters, Rhythm, ecg::TorsoModel, waveform::MyocardialStrand,
+        CardiacControls, EcgArtifactParameters, PacingParameters, Rhythm, ecg::TorsoModel,
+        waveform::MyocardialStrand,
     },
     circulation::{HemodynamicParameters, HemodynamicState},
     respiratory::{GasModelParameters, GasModelState},
-    stochastic::RandomSeed,
+    stochastic::{RandomSeed},
     variability::PatientVariabilityParameters,
 };
 
@@ -205,6 +206,20 @@ pub struct EcgSetting {
     pub strands: Option<Vec<MyocardialStrand>>,
     /// Edit selected current strands without copying the entire strand array.
     pub strand_updates: Option<Vec<StrandUpdate>>,
+    /// Optional sensor artifacts (noise/baseline wander/motion) on published
+    /// ECG voltages. Omitted or null leaves the current artifact setting unchanged;
+    /// an explicit object enables or replaces them with its own seed below.
+    pub artifacts: Option<EcgArtifactSetting>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EcgArtifactSetting {
+    Disabled,
+    Enabled {
+        seed: u64,
+        parameters: EcgArtifactParameters,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -234,6 +249,7 @@ impl Scenario {
             || self.ecg.as_ref().is_some_and(|value| {
                 value.torso.is_some_and(|torso| !torso.is_empty())
                     || value.strands.is_some()
+                    || value.artifacts.is_some()
                     || value.strand_updates.as_ref().is_some_and(|updates| {
                         updates.iter().any(|update| !update.parameters.is_empty())
                     })
@@ -415,6 +431,16 @@ impl Scenario {
                 }
             }
         }
+        if let Some(EcgArtifactSetting::Enabled { seed, parameters }) =
+            self.ecg.as_ref().and_then(|setting| setting.artifacts.as_ref())
+        {
+            next.set_ecg_artifacts(RandomSeed(*seed), *parameters)?;
+        } else if matches!(
+            self.ecg.as_ref().and_then(|setting| setting.artifacts.as_ref()),
+            Some(EcgArtifactSetting::Disabled)
+        ) {
+            next.disable_ecg_artifacts();
+        }
         *patient = next;
         Ok(())
     }
@@ -438,6 +464,11 @@ pub(super) fn current_configuration(patient: &Patient) -> serde_json::Value {
         },
         "initial_gases": patient.respiratory().state(),
         "ecg": patient.ecg().parameters(),
+        "ecg_artifacts": match patient.ecg().artifact_configuration() {
+            Some((seed, parameters)) => EcgArtifactSetting::Enabled { seed: seed.0, parameters },
+            None => EcgArtifactSetting::Disabled,
+        },
+        "default_ecg_artifact_parameters": EcgArtifactParameters::default(),
         "variability": match patient.variability_configuration() {
             Some((seed, parameters)) => VariabilitySetting::Enabled { seed: seed.0, parameters },
             None => VariabilitySetting::Disabled,
@@ -524,6 +555,10 @@ mod tests {
                     index: 4,
                     parameters: tissue.into(),
                 }]),
+                artifacts: Some(EcgArtifactSetting::Enabled {
+                    seed: 11,
+                    parameters: EcgArtifactParameters::mild(),
+                }),
                 ..EcgSetting::default()
             }),
             variability: Some(VariabilitySetting::Enabled {
@@ -609,6 +644,13 @@ mod tests {
         assert_eq!(
             patient.variability_configuration(),
             Some((RandomSeed(7), PatientVariabilityParameters::default()))
+        );
+        assert_eq!(
+            patient.ecg().artifact_configuration(),
+            Some((
+                RandomSeed(11),
+                EcgArtifactParameters::mild()
+            ))
         );
         assert!(!patient.respiratory().breath_resolved_ventilation());
         for _ in 0..1_000 {

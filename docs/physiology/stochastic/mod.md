@@ -105,11 +105,15 @@ Multiplicative inputs preserve prescribed apnea, zero effective tidal volume,
 and zero stroke volume. Pulseless rhythms do not draw strokes or gain ejection.
 Named rhythms retain their existing autonomic sensitivity: these processes do
 not replace AF/VF or ectopy mechanisms, and fixed-rate presets are not forced to
-follow sinus variability. No noise is independently added to ECG leads; the
-existing shared electrical sources still determine every lead.
+follow sinus variability. No noise is added to ECG leads by patient variability;
+the shared electrical sources still determine every lead. Optional sensor
+artifacts use the separate `SensorArtifacts` stream (see the
+[ECG waveform documentation](../../physiology/cardiac/waveform.md)) and must
+not consume physiological randomness.
 
 The defaults are illustrative, not fitted population statistics. They do not
 repair fixed-stroke mechanics or missing feedback and do not add instrument
-artifacts, plethysmography, or capnography. Future sensor noise must use its
-own stream and must not consume physiological randomness. See the
-[completion plan](../roadmap.md). No Perlin noise dependency is required.
+artifacts beyond the separately configured ECG sensor model, plethysmography,
+or capnography. Sensor-artifact noise keeps its own stream so disabling it or
+changing its parameters cannot perturb physiological RNG history.
+See the [completion plan](../roadmap.md). No Perlin noise dependency is required.

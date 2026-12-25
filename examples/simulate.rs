@@ -4,7 +4,7 @@ use std::io::{self, BufWriter, Write};
 use uom::si::ratio::percent;
 use vitalsim::physiology::{
     Patient, PatientControls, PatientParameters, RespiratoryControls,
-    cardiac::{CardiacControls, Rhythm, ecg::Lead},
+    cardiac::{CardiacControls, EcgArtifactParameters, Rhythm, ecg::Lead},
     circulation::{HemodynamicParameters, HemodynamicState},
     respiratory::{GasModelParameters, GasModelState},
     stochastic::RandomSeed,
@@ -31,13 +31,6 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             "duration must be positive whole seconds without millisecond overflow",
         )
     })?;
-    if args.next().is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "usage: cargo run --example simulate -- [seconds] [seed]",
-        )
-        .into());
-    }
 
     // Illustrative reduced-order setup, not a calibrated reference patient.
     let parameters = PatientParameters {
@@ -93,11 +86,36 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         RandomSeed(seed),
         PatientVariabilityParameters::pronounced_respiratory(),
     )?;
-    tracing::warn!(
-        seconds,
-        seed,
-        "Experimental physiology: not clinically validated; raw ECG is unfiltered"
-    );
+    // Optional sensor artifacts: --artifact clean|mild|moderate|heavy|off.
+    if let Some(level) = args.next() {
+        let parameters = match level.as_str() {
+            "clean" => EcgArtifactParameters::clean(),
+            "mild" => EcgArtifactParameters::mild(),
+            "moderate" => EcgArtifactParameters::moderate(),
+            "heavy" => EcgArtifactParameters::heavy(),
+            "off" => {
+                patient.disable_ecg_artifacts();
+                EcgArtifactParameters::default()
+            }
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "artifact level must be clean, mild, moderate, heavy, or off",
+                )
+                .into());
+            }
+        };
+        if level != "off" {
+            patient.set_ecg_artifacts(RandomSeed(seed.wrapping_add(1)), parameters)?;
+        }
+    }
+    if args.next().is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: cargo run --example simulate -- [seconds] [seed] [artifact]",
+        )
+        .into());
+    }
 
     let mut csv = BufWriter::new(io::stdout().lock());
     write!(

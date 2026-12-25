@@ -1,9 +1,11 @@
+pub mod artifact;
 pub mod ecg;
 pub mod graph;
 pub mod model;
 pub mod rhythm;
 pub mod waveform;
 
+pub use artifact::{EcgArtifactModel, EcgArtifactParameters};
 pub use graph::{
     ConductionConnection, ConductionGraph, ConductionNode, ElectricalState, NodeId, NodeKind,
 };

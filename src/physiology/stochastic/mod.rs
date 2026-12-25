@@ -41,6 +41,13 @@ pub struct RandomSource {
     rng: ChaCha8Rng,
 }
 
+impl RandomSource {
+    /// Borrow the underlying generator for crate-internal signal processing.
+    pub(crate) fn generator(&mut self) -> &mut ChaCha8Rng {
+        &mut self.rng
+    }
+}
+
 /// Bounds use the same units as the affected signal.
 #[derive(
     Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,

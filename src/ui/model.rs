@@ -3,7 +3,9 @@ use std::{collections::VecDeque, time::Duration};
 use uom::si::ratio::percent;
 
 use crate::physiology::{
-    InputError, Patient, PatientOutput, scenarios, stochastic::RandomSeed,
+    InputError, Patient, PatientOutput, scenarios,
+    cardiac::EcgArtifactParameters,
+    stochastic::RandomSeed,
     variability::PatientVariabilityParameters,
 };
 
@@ -11,7 +13,6 @@ use super::{
     capture::EcgCapture,
     instruments::{Capnograph, NibpCuff},
 };
-
 pub const HISTORY_SAMPLES: usize = 12_000;
 pub const MAX_FRAME_ADVANCE: Duration = Duration::from_millis(100);
 const PRECONDITION_STEPS: usize = 30_000;
@@ -93,6 +94,9 @@ impl MonitorModel {
             RandomSeed(42),
             PatientVariabilityParameters::pronounced_respiratory(),
         )?;
+        // Real monitor recordings always carry some electrode/motion artifact;
+        // the mild preset matches the clean-but-not-ideal MIT-BIH band.
+        patient.set_ecg_artifacts(RandomSeed(42), EcgArtifactParameters::mild())?;
         Self::precondition(patient)
     }
 
@@ -127,6 +131,11 @@ impl MonitorModel {
 
     pub fn variability_enabled(&self) -> bool {
         self.patient.variability().is_some()
+    }
+
+    /// Whether the live monitor applies sensor artifacts to ECG voltages.
+    pub fn ecg_artifacts_enabled(&self) -> bool {
+        self.patient.ecg().artifacts_enabled()
     }
 
     pub fn history(&self) -> &WaveHistory {

@@ -5,13 +5,17 @@ use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use crate::physiology::{InputError, coupling::next_time, input::nonnegative};
 
-use super::ecg::{
-    CurrentDipole, EcgSample, SourceProjection, TorsoModel, difference, finite, norm, positive,
-};
 use super::{
+    ecg::{
+        CurrentDipole, EcgSample, SourceProjection, TorsoModel, difference, finite, norm,
+        positive,
+    },
     model::{AtrialSource, CardiacModelOutput, VentricularSource},
     rhythm::{Rhythm, irregular},
 };
+use crate::physiology::stochastic::{RandomSeed, RandomSource, RandomStream};
+
+use super::artifact::{EcgArtifactModel, EcgArtifactParameters};
 
 /// Spatial samples resolving the short upstroke, with a dipole per adjacent pair.
 ///
@@ -181,62 +185,66 @@ impl Default for EcgModelParameters {
         Self {
             torso: TorsoModel::default(),
             // RA, LA; septum, apical LV, lateral LV, RV, posterior LV, basal LV.
+            // Effective cross sections are calibrated so normal-sinus median-beat
+            // P/QRS/T amplitudes land inside the 0.8-3.2 mV limb and comparable
+            // chest ranges measured from real MIT-BIH median beats (see
+            // references/REAL_REFERENCE_TARGETS.md); they remain illustrative.
             strands: vec![
                 strand(
                     Atrial,
                     [-0.025, -0.045, 0.01],
                     [-0.01, -0.005, 0.015],
                     0.0,
-                    0.00015,
+                    0.00027,
                 ),
                 strand(
                     Atrial,
                     [-0.005, -0.04, -0.01],
                     [0.035, -0.015, -0.02],
                     20.0,
-                    0.00015,
+                    0.00027,
                 ),
                 strand(
                     Ventricular,
                     [0.02, 0.0, 0.0],
                     [0.008, 0.006, 0.008],
                     0.0,
-                    0.00025,
+                    0.00045,
                 ),
                 strand(
                     Ventricular,
                     [0.025, 0.015, 0.0],
                     [0.055, 0.055, 0.005],
                     10.0,
-                    0.00065,
+                    0.00117,
                 ),
                 strand(
                     Ventricular,
                     [0.03, 0.005, 0.0],
                     [0.065, 0.015, -0.01],
                     15.0,
-                    0.0009,
+                    0.00162,
                 ),
                 strand(
                     Ventricular,
                     [0.005, 0.005, 0.01],
                     [-0.02, 0.025, 0.04],
                     8.0,
-                    0.0003,
+                    0.00054,
                 ),
                 strand(
                     Ventricular,
                     [0.04, 0.005, 0.0],
                     [0.055, 0.01, -0.035],
                     25.0,
-                    0.0005,
+                    0.0009,
                 ),
                 strand(
                     Ventricular,
                     [0.035, 0.0, 0.0],
                     [0.025, -0.025, -0.015],
                     50.0,
-                    0.00025,
+                    0.00045,
                 ),
             ],
         }
@@ -255,6 +263,9 @@ pub struct EcgModel {
     sources: Vec<CurrentDipole>,
     projection: Arc<[SourceProjection]>,
     output: EcgSample,
+    /// Opt-in sensor artifacts; `None` keeps every published voltage raw.
+    artifact: Option<(EcgArtifactModel, RandomSource)>,
+    artifact_seed: RandomSeed,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -322,6 +333,8 @@ impl EcgModel {
             sources: Vec::new(),
             projection: Arc::from([]),
             output: EcgSample::from_electrodes(Duration::ZERO, [0.0; 10])?,
+            artifact: None,
+            artifact_seed: RandomSeed(0),
         };
         model.update_sources(Duration::ZERO)?;
         model.projection = model.project_sources(model.parameters.torso)?;
@@ -331,6 +344,40 @@ impl EcgModel {
 
     pub fn parameters(&self) -> &EcgModelParameters {
         &self.parameters
+    }
+
+    /// Enable or reseed sensor artifacts without touching physiology or time.
+    ///
+    /// Artifacts draw exclusively from the dedicated `SensorArtifacts` stream,
+    /// so enabling them cannot change pacing, circulation, or gas exchange;
+    /// disabling them returns to raw published voltages. Re-enabling with a
+    /// new seed restarts only the artifact process.
+    pub fn set_artifacts(
+        &mut self,
+        seed: RandomSeed,
+        parameters: EcgArtifactParameters,
+    ) -> Result<(), InputError> {
+        let model = EcgArtifactModel::new(parameters)?;
+        self.artifact = Some((model, seed.stream(RandomStream::SensorArtifacts)));
+        self.artifact_seed = seed;
+        tracing::info!(?parameters, "ECG sensor artifacts enabled");
+        Ok(())
+    }
+
+    pub fn disable_artifacts(&mut self) {
+        self.artifact = None;
+        tracing::info!("ECG sensor artifacts disabled");
+    }
+
+    pub fn artifacts_enabled(&self) -> bool {
+        self.artifact.is_some()
+    }
+
+    /// Current artifact configuration, if enabled.
+    pub fn artifact_configuration(&self) -> Option<(RandomSeed, EcgArtifactParameters)> {
+        self.artifact
+            .as_ref()
+            .map(|(model, _)| (self.artifact_seed, model.parameters()))
     }
 
     pub fn output(&self) -> EcgSample {
@@ -442,6 +489,9 @@ impl EcgModel {
 
     fn step(&mut self, drive: WaveformDrive) -> Result<(), InputError> {
         let now = next_time(self.output.elapsed, Duration::from_millis(1))?;
+        if let Some((artifact, random)) = &mut self.artifact {
+            artifact.advance(random)?;
+        }
         if drive.rhythm != self.rhythm {
             for (index, next) in self.regional_next.iter_mut().enumerate() {
                 *next = now
@@ -566,6 +616,9 @@ impl EcgModel {
             }
         }
         self.output = self.capture(now)?;
+        if let Some((artifact, random)) = &mut self.artifact {
+            self.output = artifact.apply(random, &self.output)?;
+        }
         Ok(())
     }
 

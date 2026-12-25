@@ -51,9 +51,10 @@ and clinical reference calibration remain development work.
   ventilation with tidal volume equal to dead space, restore a zero stroke,
   or add mechanical beats to pulseless rhythms.
 - Apply future pathological distributions to their mechanisms: validated
-  interval/event models for ectopy and AF, condition-dependent variability,
-  and separately modeled motion/contact artifacts. Do not equate the current
-  deterministic rhythm patterns with fitted clinical distributions.
+  interval/event models for ectopy and AF and condition-dependent variability.
+  ECG sensor artifacts (broadband noise, baseline wander, motion bursts) are
+  now modeled separately from physiology and calibrated against measured
+  MIT-BIH/NST bands; keep them distinct from true physiological change.
 - Retain seed, parameters, intervention timeline, solver cadence, and software
   version for replay. Floating-point replay across platforms is not guaranteed.
 

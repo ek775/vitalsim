@@ -132,6 +132,6 @@ Documentation follows the source module layout:
 - [Logging](docs/logging.md) and [development](docs/lib.md)
 
 The anatomical graphs are not yet connected to the patient model. Statistical
-primitives now drive optional patient input variation, not sensor artifacts or
-clinically fitted rhythm distributions. Generated scenarios are not clinically
-validated.
+primitives now drive optional patient input variation and optional ECG sensor
+artifacts (broadband noise, baseline wander, motion bursts), not clinically
+fitted rhythm distributions. Generated scenarios are not clinically validated.
