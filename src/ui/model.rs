@@ -3,9 +3,7 @@ use std::{collections::VecDeque, time::Duration};
 use uom::si::ratio::percent;
 
 use crate::physiology::{
-    InputError, Patient, PatientOutput, scenarios,
-    cardiac::EcgArtifactParameters,
-    stochastic::RandomSeed,
+    InputError, Patient, PatientOutput, scenarios, stochastic::RandomSeed,
     variability::PatientVariabilityParameters,
 };
 
@@ -22,6 +20,8 @@ pub struct WaveSample {
     pub elapsed: Duration,
     pub ecg_mv: [f64; 12],
     pub expired_co2_mmhg: f64,
+    /// Instantaneous mouth airflow in L/s (positive = inspiration).
+    pub airflow_l_s: f64,
 }
 
 /// Fixed retention, including all twelve leads, so changing leads needs no replay.
@@ -94,9 +94,6 @@ impl MonitorModel {
             RandomSeed(42),
             PatientVariabilityParameters::pronounced_respiratory(),
         )?;
-        // Real monitor recordings always carry some electrode/motion artifact;
-        // the mild preset matches the clean-but-not-ideal MIT-BIH band.
-        patient.set_ecg_artifacts(RandomSeed(42), EcgArtifactParameters::mild())?;
         Self::precondition(patient)
     }
 
@@ -131,11 +128,6 @@ impl MonitorModel {
 
     pub fn variability_enabled(&self) -> bool {
         self.patient.variability().is_some()
-    }
-
-    /// Whether the live monitor applies sensor artifacts to ECG voltages.
-    pub fn ecg_artifacts_enabled(&self) -> bool {
-        self.patient.ecg().artifacts_enabled()
     }
 
     pub fn history(&self) -> &WaveHistory {
@@ -257,7 +249,25 @@ impl MonitorModel {
             elapsed: output.elapsed,
             ecg_mv: output.ecg.leads_mv,
             expired_co2_mmhg,
+            airflow_l_s: output.respiratory.airflow_l_s,
         });
+        Ok(())
+    }
+
+    /// Breathing morphology currently applied to the respiratory model and capnograph.
+    #[must_use]
+    pub fn breathing_morphology(&self) -> crate::physiology::respiratory::BreathingMorphology {
+        self.patient.respiratory().morphology()
+    }
+
+    /// Switch between normal rounded breathing and obstructive (sharkfin) morphology.
+    /// Invalid values are rejected before any model changes.
+    pub fn set_breathing_morphology(
+        &mut self,
+        morphology: crate::physiology::respiratory::BreathingMorphology,
+    ) -> Result<(), crate::physiology::InputError> {
+        self.patient.set_breathing_morphology(morphology)?;
+        self.capnograph.set_morphology(morphology);
         Ok(())
     }
 }
@@ -486,6 +496,7 @@ mod tests {
                 elapsed: Duration::from_millis(tick),
                 ecg_mv: [0.0; 12],
                 expired_co2_mmhg: 0.0,
+                airflow_l_s: 0.0,
             });
         }
         assert_eq!(history.samples.len(), HISTORY_SAMPLES);
@@ -527,5 +538,43 @@ mod tests {
             model.history.samples().last().unwrap().expired_co2_mmhg,
             0.0
         );
+    }
+
+    #[test]
+    fn breathing_morphology_switching_updates_capnography_and_rejects_invalid() {
+        let mut model = MonitorModel::normal_sinus().unwrap();
+        // Normal morphology: capnogram shows a flat alveolar plateau mid-expiration.
+        let mut plateau_samples = 0;
+        for _ in 0..600 {
+            model.advance_wall_time(Duration::from_millis(100)).unwrap();
+            let phase = model.patient.respiratory().breath_phase();
+            if (0.55..0.9).contains(&phase) {
+                plateau_samples += 1;
+            }
+        }
+        assert!(plateau_samples > 0);
+
+        // Switch to obstructive morphology; ventilation and capnography continue.
+        model
+            .set_breathing_morphology(
+                crate::physiology::respiratory::BreathingMorphology::obstructive(),
+            )
+            .unwrap();
+        assert!(model.breathing_morphology().obstructive);
+        let mut ventilated = 0;
+        for _ in 0..300 {
+            model.advance_wall_time(Duration::from_millis(100)).unwrap();
+            if model.output().respiratory.airflow_l_s.abs() > 0.05 {
+                ventilated += 1;
+            }
+        }
+        assert!(ventilated > 0, "obstructive breathing must still ventilate");
+
+        // Invalid morphology is rejected without changing state.
+        let before = model.output();
+        let mut invalid = crate::physiology::respiratory::BreathingMorphology::normal();
+        invalid.inspiratory_fraction = 0.9;
+        assert!(model.set_breathing_morphology(invalid).is_err());
+        assert_eq!(model.output(), before);
     }
 }

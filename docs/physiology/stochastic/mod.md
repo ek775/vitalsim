@@ -1,11 +1,11 @@
 # Stochastic foundation
 
 [physiology::stochastic](../../../src/physiology/stochastic/) is a shared primitive
-layer, separate from physiological waveform generation and sensor artifacts:
+layer, separate from physiological waveform generation:
 
 - `RandomSeed` creates caller-owned `RandomSource` streams for cardiac,
-  circulation, respiratory, sensor artifacts, and scenario events. Sampling
-  sensors does not consume physiological randomness.
+  circulation, respiratory, and scenario events. Subsystem sampling does not
+  consume other subsystems' randomness.
 - `GaussianParameters` and `Bounds` define independent bounded draws for
   per-event variability. Bounds **clip**, rather than statistically truncate,
   the distribution.
@@ -106,14 +106,10 @@ and zero stroke volume. Pulseless rhythms do not draw strokes or gain ejection.
 Named rhythms retain their existing autonomic sensitivity: these processes do
 not replace AF/VF or ectopy mechanisms, and fixed-rate presets are not forced to
 follow sinus variability. No noise is added to ECG leads by patient variability;
-the shared electrical sources still determine every lead. Optional sensor
-artifacts use the separate `SensorArtifacts` stream (see the
-[ECG waveform documentation](../../physiology/cardiac/waveform.md)) and must
-not consume physiological randomness.
+the shared electrical sources still determine every lead.
 
 The defaults are illustrative, not fitted population statistics. They do not
 repair fixed-stroke mechanics or missing feedback and do not add instrument
-artifacts beyond the separately configured ECG sensor model, plethysmography,
-or capnography. Sensor-artifact noise keeps its own stream so disabling it or
-changing its parameters cannot perturb physiological RNG history.
-See the [completion plan](../roadmap.md). No Perlin noise dependency is required.
+artifacts, plethysmography, or capnography. Future sensor noise must use its
+own stream and must not consume physiological randomness. See the
+[completion plan](../roadmap.md). No Perlin noise dependency is required.

@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use crate::physiology::respiratory::BreathingMorphology;
+
 pub const CUFF_INTERVAL: Duration = Duration::from_secs(300);
 pub const CUFF_CYCLE: Duration = Duration::from_secs(12);
 const CAPNO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -84,16 +86,35 @@ struct CapnoReading {
 }
 
 /// An illustrative expired-gas instrument driven by alveolar gas and breath phase.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Capnograph {
     previous_phase: f64,
     previous_breath: Option<Duration>,
     plateau_integral: f64,
     plateau_seconds: f64,
     reading: Option<CapnoReading>,
+    morphology: BreathingMorphology,
+}
+
+impl Default for Capnograph {
+    fn default() -> Self {
+        Self {
+            previous_phase: 0.0,
+            previous_breath: None,
+            plateau_integral: 0.0,
+            plateau_seconds: 0.0,
+            reading: None,
+            morphology: BreathingMorphology::normal(),
+        }
+    }
 }
 
 impl Capnograph {
+    /// Set the capnogram morphology (normal vs obstructive/sharkfin).
+    pub fn set_morphology(&mut self, morphology: BreathingMorphology) {
+        self.morphology = morphology;
+    }
+
     pub fn advance(
         &mut self,
         now: Duration,
@@ -124,7 +145,7 @@ impl Capnograph {
             self.plateau_integral = 0.0;
             self.plateau_seconds = 0.0;
         }
-        let co2 = expired_co2(phase, alveolar_co2_mmhg);
+        let co2 = self.morphology.expired_co2_fraction(phase) * alveolar_co2_mmhg;
         // Average the late-expiratory plateau, not the zero-CO2 inspiratory interval.
         if (0.50..0.96).contains(&phase) {
             let seconds = dt.as_secs_f64();
@@ -146,19 +167,6 @@ impl Capnograph {
         self.reading
             .filter(|reading| now.saturating_sub(reading.at) <= CAPNO_TIMEOUT)
     }
-}
-
-fn expired_co2(phase: f64, alveolar_co2_mmhg: f64) -> f64 {
-    let fraction = if phase < 0.42 {
-        0.0
-    } else if phase < 0.46 {
-        (phase - 0.42) / 0.04
-    } else if phase < 0.97 {
-        1.0
-    } else {
-        (1.0 - phase) / 0.03
-    };
-    fraction * alveolar_co2_mmhg
 }
 
 #[cfg(test)]
@@ -230,14 +238,28 @@ mod tests {
 
     #[test]
     fn healthy_capnogram_has_zero_inspiration_fast_edges_and_flat_alveolar_plateau() {
-        for phase in [0.0, 0.2, 0.40] {
-            assert_eq!(expired_co2(phase, 40.0), 0.0);
+        let morphology = BreathingMorphology::normal();
+        for phase in [0.0, 0.2, 0.39] {
+            assert_eq!(morphology.expired_co2_fraction(phase) * 40.0, 0.0);
         }
-        for phase in [0.46, 0.6, 0.8, 0.96] {
-            assert_eq!(expired_co2(phase, 40.0), 40.0);
+        for phase in [0.45, 0.6, 0.8, 0.95] {
+            assert_eq!(morphology.expired_co2_fraction(phase) * 40.0, 40.0);
         }
-        assert!((expired_co2(0.44, 40.0) - 20.0).abs() < 1e-10);
-        assert!((expired_co2(0.985, 40.0) - 20.0).abs() < 1e-10);
+        assert!((morphology.expired_co2_fraction(0.425) * 40.0 - 20.0).abs() < 1e-10);
+        assert!((morphology.expired_co2_fraction(0.98) * 40.0 - 20.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn obstructive_capnogram_has_sloping_plateau_and_sharkfin_rise() {
+        let morphology = BreathingMorphology::obstructive();
+        // Phase III slopes upward: later expiration is closer to alveolar.
+        let early = morphology.expired_co2_fraction(0.55);
+        let late = morphology.expired_co2_fraction(0.85);
+        assert!(late > early, "sharkfin slope missing");
+        // End-expiratory value approaches but does not exceed the alveolar plateau.
+        assert!(morphology.expired_co2_fraction(0.92) <= 1.0 + 1e-12);
+        // Inspiration still contributes no expired CO2.
+        assert_eq!(morphology.expired_co2_fraction(0.1), 0.0);
     }
 
     #[test]

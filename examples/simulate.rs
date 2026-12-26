@@ -4,9 +4,9 @@ use std::io::{self, BufWriter, Write};
 use uom::si::ratio::percent;
 use vitalsim::physiology::{
     Patient, PatientControls, PatientParameters, RespiratoryControls,
-    cardiac::{CardiacControls, EcgArtifactParameters, Rhythm, ecg::Lead},
+    cardiac::{CardiacControls, Rhythm, ecg::Lead},
     circulation::{HemodynamicParameters, HemodynamicState},
-    respiratory::{GasModelParameters, GasModelState},
+    respiratory::{BreathingMorphology, GasModelParameters, GasModelState},
     stochastic::RandomSeed,
     variability::PatientVariabilityParameters,
 };
@@ -86,33 +86,25 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         RandomSeed(seed),
         PatientVariabilityParameters::pronounced_respiratory(),
     )?;
-    // Optional sensor artifacts: --artifact clean|mild|moderate|heavy|off.
+    // Optional breathing morphology: normal (rounded) or obstructive (sharkfin).
     if let Some(level) = args.next() {
-        let parameters = match level.as_str() {
-            "clean" => EcgArtifactParameters::clean(),
-            "mild" => EcgArtifactParameters::mild(),
-            "moderate" => EcgArtifactParameters::moderate(),
-            "heavy" => EcgArtifactParameters::heavy(),
-            "off" => {
-                patient.disable_ecg_artifacts();
-                EcgArtifactParameters::default()
-            }
+        let morphology = match level.as_str() {
+            "normal" => BreathingMorphology::normal(),
+            "obstructive" => BreathingMorphology::obstructive(),
             _ => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "artifact level must be clean, mild, moderate, heavy, or off",
+                    "breathing morphology must be normal or obstructive",
                 )
                 .into());
             }
         };
-        if level != "off" {
-            patient.set_ecg_artifacts(RandomSeed(seed.wrapping_add(1)), parameters)?;
-        }
+        patient.set_breathing_morphology(morphology)?;
     }
     if args.next().is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "usage: cargo run --example simulate -- [seconds] [seed] [artifact]",
+            "usage: cargo run --example simulate -- [seconds] [seed] [breathing]",
         )
         .into());
     }
@@ -120,7 +112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut csv = BufWriter::new(io::stdout().lock());
     write!(
         csv,
-        "elapsed_ms,atrial_event,ventricular_event,ejected_volume_l,arterial_pressure_mmhg,venous_pressure_mmhg,systemic_flow_l_min,cardiac_output_l_min,last_ventricular_rate_bpm,alveolar_o2_mmhg,alveolar_co2_mmhg,arterial_saturation_percent,last_breath_rate_bpm,autonomic_balance,stroke_volume_factor,respiratory_rate_factor,tidal_volume_factor"
+        "elapsed_ms,atrial_event,ventricular_event,ejected_volume_l,arterial_pressure_mmhg,venous_pressure_mmhg,systemic_flow_l_min,cardiac_output_l_min,last_ventricular_rate_bpm,alveolar_o2_mmhg,alveolar_co2_mmhg,arterial_saturation_percent,last_breath_rate_bpm,autonomic_balance,stroke_volume_factor,respiratory_rate_factor,tidal_volume_factor,airflow_l_s,air_volume_l"
     )?;
     for lead in Lead::ALL {
         write!(csv, ",ecg_{lead:?}_mv")?;
@@ -156,6 +148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             variation.respiratory_rate_factor,
             variation.tidal_volume_factor,
         )?;
+        write!(csv, ",{:.6},{:.6}", respiratory.airflow_l_s, respiratory.air_volume_l)?;
         for voltage in output.ecg.leads_mv {
             write!(csv, ",{voltage:.9}")?;
         }

@@ -5,7 +5,7 @@ use super::{
     InputError,
     acquisition::{EcgAcquisitionParameters, PatientAcquisition},
     cardiac::{
-        CardiacControls, CardiacModel, CardiacModelOutput, EcgArtifactParameters, EcgModel,
+        CardiacControls, CardiacModel, CardiacModelOutput, EcgModel,
         EcgModelParameters, PacingParameters, Rhythm,
         ecg::{EcgSample, TorsoModel},
     },
@@ -192,7 +192,7 @@ impl Patient {
         tracing::info!("Patient variability disabled");
     }
 
-    /// Generated input modulation, not measured vital signs or sensor artifacts.
+    /// Generated input modulation, not measured vital signs.
     pub fn variability(&self) -> Option<PatientVariation> {
         self.variability.as_ref().map(PatientVariability::output)
     }
@@ -217,25 +217,6 @@ impl Patient {
         Ok(())
     }
 
-    /// Enable or reseed optional sensor artifacts on published ECG voltages.
-    ///
-    /// Artifacts use their own random stream and never alter pacing, pressure,
-    /// gas exchange, or variability. Disabling returns to raw voltages without
-    /// resetting physiology or time.
-    #[tracing::instrument(name = "patient.ecg_artifacts", skip_all, err(level = "WARN"))]
-    pub fn set_ecg_artifacts(
-        &mut self,
-        seed: RandomSeed,
-        parameters: EcgArtifactParameters,
-    ) -> Result<(), InputError> {
-        self.ecg.set_artifacts(seed, parameters)?;
-        Ok(())
-    }
-
-    pub fn disable_ecg_artifacts(&mut self) {
-        self.ecg.disable_artifacts();
-    }
-
     pub fn circulation(&self) -> &CirculationModel {
         &self.circulation
     }
@@ -247,6 +228,22 @@ impl Patient {
     pub fn set_breath_resolved_ventilation(&mut self, enabled: bool) {
         self.respiratory.set_breath_resolved_ventilation(enabled);
         tracing::info!(enabled, "Patient breath-resolved ventilation updated");
+    }
+
+    /// Change breathing/capnogram morphology (I:E ratio, obstruction) without
+    /// resetting phase, gas stores, or time. Invalid values leave state unchanged.
+    #[tracing::instrument(name = "patient.breathing_morphology", skip_all, err(level = "WARN"))]
+    pub fn set_breathing_morphology(
+        &mut self,
+        morphology: crate::physiology::respiratory::BreathingMorphology,
+    ) -> Result<(), InputError> {
+        self.respiratory.set_morphology(morphology)?;
+        tracing::info!(
+            inspiratory_fraction = morphology.inspiratory_fraction,
+            obstructive = morphology.obstructive,
+            "Patient breathing morphology updated"
+        );
+        Ok(())
     }
 
     /// Replace all controls atomically; values take effect on the next step.

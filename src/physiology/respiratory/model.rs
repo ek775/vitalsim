@@ -13,13 +13,13 @@ use crate::physiology::{
     InputError,
     coupling::{BloodGasState, MolarConcentration, Pressure, Ratio, fraction, next_time},
     input::nonnegative,
+    respiratory::morphology::BreathingMorphology,
 };
 
 // Ideal gas at 37 C: mmHg * L per mmol.
 const GAS_VOLUME_FACTOR: f64 = 19.341;
 // Dissolved oxygen in mmol/(L blood * mmHg); hemoglobin binding is modeled separately.
 const DISSOLVED_OXYGEN: f64 = 0.00134;
-const INSPIRATORY_FRACTION: f64 = 0.35;
 
 /// Fixed compartment and blood properties. Concentrations are in mmol/L.
 #[derive(
@@ -120,6 +120,11 @@ pub struct RespiratoryModelOutput {
     pub alveolar_co2_mmhg: f64,
     pub mixed_venous_blood_gas: BloodGasState,
     pub arterial_blood_gas: Option<BloodGasState>,
+    /// Instantaneous airflow in L/s at the last advance; positive during
+    /// inspiration, negative during expiration, zero during apnea.
+    pub airflow_l_s: f64,
+    /// Instantaneous inspired/expired tidal volume moved since the previous step, in L.
+    pub air_volume_l: f64,
 }
 
 /// Closed-loop lung, blood reservoir, and lumped tissue metabolism.
@@ -133,10 +138,13 @@ pub struct RespiratoryModel {
     blood_co2_mmol_l: f64,
     breath_phase: f64,
     breath_resolved_ventilation: bool,
+    morphology: BreathingMorphology,
     completed_breaths: u64,
     last_breath_seconds: Option<f64>,
     last_breath_rate_bpm: Option<f64>,
     arterial_blood_gas: Option<BloodGasState>,
+    airflow_l_s: f64,
+    air_volume_l: f64,
 }
 
 impl RespiratoryModel {
@@ -162,10 +170,13 @@ impl RespiratoryModel {
             blood_co2_mmol_l: initial.blood_co2_mmol_l,
             breath_phase: 0.0,
             breath_resolved_ventilation: false,
+            morphology: BreathingMorphology::default(),
             completed_breaths: 0,
             last_breath_seconds: None,
             last_breath_rate_bpm: None,
             arterial_blood_gas: None,
+            airflow_l_s: 0.0,
+            air_volume_l: 0.0,
         };
         model.validate_state()?;
         Ok(model)
@@ -199,6 +210,26 @@ impl RespiratoryModel {
         self.breath_resolved_ventilation = enabled;
     }
 
+    /// Current breathing-flow/capnogram morphology (I:E ratio and obstruction).
+    #[must_use]
+    pub fn morphology(&self) -> BreathingMorphology {
+        self.morphology
+    }
+
+    /// Change breathing morphology. Invalid values leave the model unchanged;
+    /// phase, gas stores, and time are preserved and no randomness is drawn.
+    pub fn set_morphology(&mut self, morphology: BreathingMorphology) -> Result<(), InputError> {
+        morphology.validate()?;
+        self.morphology = morphology;
+        Ok(())
+    }
+
+    /// Instantaneous airflow at the mouth in L/s from the last advance.
+    #[must_use]
+    pub fn airflow_l_s(&self) -> f64 {
+        self.airflow_l_s
+    }
+
     pub fn output(&self) -> RespiratoryModelOutput {
         RespiratoryModelOutput {
             elapsed: self.elapsed,
@@ -208,6 +239,8 @@ impl RespiratoryModel {
             alveolar_co2_mmhg: self.alveolar_pressure(self.alveolar_co2_mmol),
             mixed_venous_blood_gas: self.blood_gas(self.blood_o2_mmol_l, self.blood_co2_mmol_l),
             arterial_blood_gas: self.arterial_blood_gas,
+            airflow_l_s: self.airflow_l_s,
+            air_volume_l: self.air_volume_l,
         }
     }
 
@@ -266,14 +299,41 @@ impl RespiratoryModel {
 
         let ventilation_l = if self.breath_resolved_ventilation {
             // Integrate the inspiratory window, including partial and multiple breaths.
+            let ti = self.morphology.inspiratory_fraction;
             let ventilated_cycles = completed as f64
-                + (self.breath_phase / INSPIRATORY_FRACTION).min(1.0)
-                - (previous_phase / INSPIRATORY_FRACTION).min(1.0);
+                + (self.breath_phase / ti).min(1.0)
+                - (previous_phase / ti).min(1.0);
             (controls.tidal_volume_l - controls.dead_space_l) * ventilated_cycles
         } else {
             (controls.tidal_volume_l - controls.dead_space_l) * controls.frequency_bpm * minutes
         };
         nonnegative("alveolar_ventilation", ventilation_l)?;
+        // Instantaneous mouth airflow and moved air volume for the breathing trace.
+        let ventilating = controls.frequency_bpm > 0.0 && controls.tidal_volume_l > 0.0;
+        if ventilating {
+            // Peak flow scaled so each half-breath moves exactly one tidal volume:
+            // mean(sin^2) over a half cycle is 1/2, so peak = VT / (0.5 * phase_duration).
+            let ti = self.morphology.inspiratory_fraction;
+            let period_s = 60.0 / controls.frequency_bpm;
+            let inspiratory_peak = controls.tidal_volume_l / (0.5 * ti * period_s);
+            let expiratory_peak = controls.tidal_volume_l / (0.5 * (1.0 - ti) * period_s);
+            let shape = self.morphology.flow_shape(self.breath_phase);
+            let direction = self.morphology.flow_direction(self.breath_phase);
+            let peak = if direction > 0.0 {
+                inspiratory_peak
+            } else {
+                expiratory_peak
+            };
+            self.airflow_l_s = direction * shape * peak;
+        } else {
+            self.airflow_l_s = 0.0;
+        }
+        // Signed volume moved during this step; zero under apnea.
+        self.air_volume_l = if ventilating {
+            self.airflow_l_s * seconds
+        } else {
+            0.0
+        };
         let mixing = -(-ventilation_l / self.parameters.alveolar_volume_l).exp_m1();
         let capacity = self.parameters.dry_gas_pressure_mmhg * self.parameters.alveolar_volume_l
             / GAS_VOLUME_FACTOR;

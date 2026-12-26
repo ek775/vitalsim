@@ -56,11 +56,8 @@ selectable seed, while retaining its independent physiological setup.
 
 The monitor has a selectable ECG lead, a second chest-lead trace, and an
 **estimated capnogram**. There is no arterial-line trace. Every ECG lead comes
-from the same engine-generated electrode potentials, and at rest carries mild
-simulated sensor artifacts (per-lead broadband noise, slow baseline wander, and
-occasional motion bursts) calibrated against measured MIT-BIH/NST bands; these
-are display/sensor realism, not physiology, and can be removed through the
-interpreter's `ecg.artifacts` scenario field.
+from the same engine-generated electrode potentials; published voltages are raw
+physiological sources with no added display noise.
 
 | Readout | Source | Approximate resting display |
 | --- | --- | --- |
@@ -124,11 +121,21 @@ It is **not the average of the entire waveform**; including inspiration would
 underestimate end-tidal pressure. Apnea or absent effective ventilation produces
 a zero waveform and stops new measurements. Reduced perfusion affects the
 underlying alveolar gas balance; residual alveolar gas is not instantly forced
-to zero on loss of a pulse. Airway mechanics, sampling-line delay, sensor
-bandwidth, dead-space washout, pathological morphology, and calibration are not
-implemented. The fixed-reference scenario retains cycle-averaged ventilation
-and its flat healthy capnogram; the variable demo has real intra-expiratory
-pressure recovery. The shape and estimate are reduced-order teaching instruments.
+to zero on loss of a pulse.
+
+The monitor also displays an **AIRFLOW** trace: prescribed smooth breathing
+morphology in L/s (positive = inspiration). Normal morphology uses rounded
+half-sine flow with I:E about 1:1.6; obstructive (asthma/COPD-like) morphology
+uses a shorter inspiration, prolonged expiration with a broader expiratory
+shoulder, and a **sharkfin capnogram** (sloping phase III, incomplete phase IV).
+Morphology is selected through the interpreter's `breathing_morphology` scenario
+field or `Patient::set_breathing_morphology`; it changes waveform shape only,
+not gas exchange chemistry. Airway mechanics, sampling-line delay, sensor
+bandwidth, dead-space washout beyond the configured dead space, and calibration
+are not implemented. The fixed-reference scenario retains cycle-averaged
+ventilation and its flat healthy capnogram; the variable demo has real
+intra-expiratory pressure recovery. The shape and estimate are reduced-order
+teaching instruments.
 
 The displayed value remains a **time-weighted plateau estimate**, as chosen
 for this prototype. Clinical end-tidal CO2 conventionally denotes the end of

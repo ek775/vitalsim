@@ -26,13 +26,21 @@ reservoir. Alveolar ventilation is `(tidal volume - dead space) * frequency`;
 gas in that compartment approaches inspired concentrations exponentially.
 Cycle-averaged ventilation remains the default. Calling
 `set_breath_resolved_ventilation(true)` on the respiratory model or `Patient`
-instead applies that alveolar volume during the first 35% of each actual
-breath. An integrated phase window accounts for partial and multiple breaths:
-under constant controls the same alveolar volume is ventilated per full cycle,
-but inspiration dilutes CO2 and blood-gas exchange restores it during expiration.
-Changing mode preserves phase, gas stores, and time; it does not draw randomness.
-The live demo and CSV example opt into this mode; fixed reference setups do not.
-Blood passes the lung according to the supplied pulmonary flow; exchange
+instead applies that alveolar volume during the inspiratory portion of each
+actual breath (first 38% by default; see `BreathingMorphology`). An integrated
+phase window accounts for partial and multiple breaths: under constant controls
+the same alveolar volume is ventilated per full cycle, but inspiration dilutes
+CO2 and blood-gas exchange restores it during expiration. Changing mode
+preserves phase, gas stores, and time; it does not draw randomness. The live
+demo and CSV example opt into this mode; fixed reference setups do not.
+Breathing-flow morphology (`BreathingMorphology`, set with
+`set_morphology`/`Patient::set_breathing_morphology`) prescribes the shape of
+the displayed airflow trace and capnogram: normal rounded half-sine flow with
+I:E about 1:1.6, or obstructive morphology with a shorter inspiration,
+prolonged expiration, broader expiratory shoulder, and sharkfin capnogram
+(sloping phase III). The model additionally publishes instantaneous `airflow_l_s`
+and `air_volume_l` in its output. Morphology changes preserve phase, gas
+stores, and time. Blood passes the lung according to the supplied pulmonary flow; exchange
 approaches alveolar equilibrium with the configured efficiency and is limited
 by the gas available in each compartment. Gas removed from one compartment is
 added to the other. Tissue metabolism removes O2 from the blood reservoir and
@@ -44,13 +52,14 @@ is approximated as a linear function of partial pressure. Gas amounts use an
 ideal-gas approximation at 37 C.
 
 This is deliberately not a detailed lung, blood, or tissue model: even the
-breath-resolved option uses prescribed inspiratory timing rather than pressure,
-effort, compliance, or airway-flow mechanics. Transit delay, pH, temperature
-variation, hemoglobin chemistry, pressure regulation, and nitrogen balance
-are not modeled. In extreme states the modeled O2 and CO2 partial pressures
+breath-resolved option uses prescribed inspiratory timing and morphology rather
+than pressure, effort, compliance, or airway-flow mechanics. Transit delay, pH,
+temperature variation, hemoglobin chemistry, pressure regulation, and nitrogen
+balance are not modeled. In extreme states the modeled O2 and CO2 partial pressures
 can sum to more than dry gas pressure. The core does not produce ETCO2 or an
 expired-gas sensor waveform; the [student monitor](../../ui.md) estimates a
-capnogram from its phase and alveolar pressure. The blood reservoir includes all blood and
+capnogram from its phase and alveolar pressure, and displays the prescribed
+airflow morphology as an AIRFLOW trace. The blood reservoir includes all blood and
 is not a separate arterial and venous transport network. Results depend on
 step size; tests check phase-integrated ventilation volume and refinement in
 both modes for a representative configuration,

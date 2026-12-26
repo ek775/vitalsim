@@ -6,13 +6,12 @@ use rand_distr::{Distribution, StandardNormal};
 
 use super::{InputError, input::nonnegative};
 
-/// Independent streams keep sensor sampling from changing physiological randomness.
+/// Independent streams keep subsystem sampling from changing other randomness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RandomStream {
     Cardiac,
     Circulation,
     Respiratory,
-    SensorArtifacts,
     ScenarioEvents,
 }
 
@@ -26,8 +25,7 @@ impl RandomSeed {
             RandomStream::Cardiac => 0,
             RandomStream::Circulation => 1,
             RandomStream::Respiratory => 2,
-            RandomStream::SensorArtifacts => 3,
-            RandomStream::ScenarioEvents => 4,
+            RandomStream::ScenarioEvents => 3,
         };
         rng.set_stream(id);
         tracing::debug!(?stream, "Random stream initialized");
@@ -39,13 +37,6 @@ impl RandomSeed {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RandomSource {
     rng: ChaCha8Rng,
-}
-
-impl RandomSource {
-    /// Borrow the underlying generator for crate-internal signal processing.
-    pub(crate) fn generator(&mut self) -> &mut ChaCha8Rng {
-        &mut self.rng
-    }
 }
 
 /// Bounds use the same units as the affected signal.
@@ -261,7 +252,7 @@ mod tests {
     fn seeded_streams_replay_and_are_independent() {
         let mut a = RandomSeed(42).stream(RandomStream::Cardiac);
         let mut b = RandomSeed(42).stream(RandomStream::Cardiac);
-        let mut sensor = RandomSeed(42).stream(RandomStream::SensorArtifacts);
+        let mut sensor = RandomSeed(42).stream(RandomStream::ScenarioEvents);
         let mut other = RandomSeed(43).stream(RandomStream::Cardiac);
         let mut noise_a = MeanRevertingNoise::new(parameters(), 80.0).unwrap();
         let mut noise_b = noise_a.clone();

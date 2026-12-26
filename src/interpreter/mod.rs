@@ -132,16 +132,16 @@ impl OllamaAgent {
                         Enabling/disabling breath-resolved ventilation requires an explicit boolean \
                         in breath_resolved_ventilation. Mentioning a change in explanation does not \
                         apply it: populate EVERY corresponding control group. \
+                        For obstructive (asthma/COPD-like) breathing with a sharkfin capnogram and \
+                        prolonged expiration, set breathing_morphology to an object with \
+                        obstructive=true; for normal rounded breathing use obstructive=false. \
+                       inspiratory_fraction is optional (0.15..=0.6); omit it to keep the preset default. \
+                        These are illustrative waveform morphologies, not a respiratory-mechanics solver. \
                         For a rhythm preset alone use rhythm; for custom rates/conduction use pacing. \
                         A selected rhythm preset is applied before individual pacing overrides. \
                         For regional ECG edits use ecg.strand_updates with zero-based index and \
                         parameters containing only the modified fields. Default strands are 0 right atrium, \
                         1 left atrium, 2 septum, 3 apical LV, 4 lateral LV, 5 RV, 6 posterior LV, 7 basal LV. \
-                        For sensor noise/baseline-wander/motion artifact on the displayed ECG use \
-                        ecg.artifacts with mode='enabled', an explicit reproducible integer seed, and \
-                        complete bounded parameters; use mode='disabled' to return to raw voltages. \
-                        Artifact severities are illustrative teaching settings (clean/mild/moderate/heavy), \
-                        not calibrated device noise statistics, and never change physiology. \
                         Regional action_potential_amplitude_gradient_mv, resting_potential_gradient_mv, \
                         AP duration, recovery, and conduction affect the actual ECG source projection. \
                         For explicitly requested ischemic ST shifts, use signed regional AP amplitude \

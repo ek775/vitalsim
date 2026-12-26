@@ -278,13 +278,17 @@ fn breath_resolved_ventilation_washes_in_on_inspiration_and_preserves_full_breat
     let mut resolved = averaged.clone();
     resolved.set_breath_resolved_ventilation(true);
     let mut fine = resolved.clone();
+    // Default morphology: at 12 bpm (5 s cycles), inspiration occupies the first
+    // 38% of the cycle, so a 1.9 s step lands exactly at end-inspiration.
     let inspired = resolved
-        .advance(Duration::from_millis(1_750), &input)
+        .advance(Duration::from_millis(1_900), &input)
         .unwrap();
     let expected = 40.0 * (-(input.tidal_volume_l - input.dead_space_l) / 3.0).exp();
     assert!((inspired.alveolar_co2_mmhg - expected).abs() < 1e-10);
+    // The remaining 3.1 s completes expiration with no further ventilation,
+    // so alveolar gas must be unchanged from end-inspiration.
     let expired = resolved
-        .advance(Duration::from_millis(3_250), &input)
+        .advance(Duration::from_millis(3_100), &input)
         .unwrap();
     assert_eq!(expired.alveolar_co2_mmhg, inspired.alveolar_co2_mmhg);
     // A large step spanning three additional breaths must ventilate three tidal volumes.
@@ -317,4 +321,107 @@ fn breath_resolved_expiration_has_real_co2_recovery_and_preserves_atomic_errors(
     assert_eq!(model, before);
     model.set_breath_resolved_ventilation(false);
     assert_eq!(model.output(), before.output());
+}
+
+#[test]
+fn airflow_waveform_is_smooth_rounded_and_sums_to_one_tidal_volume_per_breath() {
+    let mut model = RespiratoryModel::new(parameters(), state()).unwrap();
+    let input = controls(); // 12 bpm, VT 0.5 L
+    let dt = Duration::from_millis(10);
+    let mut inspired_total = 0.0;
+    let mut expired_total = 0.0;
+    let mut peak: f64 = 0.0;
+    let mut min_flow: f64 = 0.0;
+    let mut samples = Vec::new();
+    for _ in 0..500 {
+        let output = model.advance(dt, &input).unwrap();
+        if output.airflow_l_s > 0.0 {
+            inspired_total += output.airflow_l_s * dt.as_secs_f64();
+        } else {
+            expired_total -= output.airflow_l_s * dt.as_secs_f64();
+        }
+        peak = peak.max(output.airflow_l_s);
+        min_flow = min_flow.min(output.airflow_l_s);
+        samples.push(output.airflow_l_s);
+        model.advance(dt, &input).unwrap();
+    }
+    // One full 5 s cycle at 12 bpm with VT 0.5 L must move about one tidal volume
+    // in, and (by conservation of the prescribed shape) the same amount out.
+    assert!((inspired_total - input.tidal_volume_l).abs() < 0.02, "inhaled {inspired_total} L");
+    assert!((expired_total - inspired_total).abs() < 0.02, "expired {expired_total} L");
+    // Realistic adult peak inspiratory flow ~0.3-1.2 L/s for VT 0.5 L at 12 bpm.
+    assert!((0.2..=1.5).contains(&peak), "peak {peak}");
+    assert!(min_flow < -0.1, "expiration must be negative: {min_flow}");
+    // Rounded, not square: no long stretch pinned at peak flow.
+    let threshold = 0.9 * peak;
+    let mut above = 0;
+    for value in &samples {
+        if *value > threshold {
+            above += 1;
+        }
+    }
+    assert!(above < samples.len() / 8, "flow must not look square");
+}
+
+#[test]
+fn obstructive_morphology_prolongs_expiration_and_changes_flow_distribution() {
+    let mut normal = RespiratoryModel::new(parameters(), state()).unwrap();
+    let mut obstructive = normal.clone();
+    obstructive
+        .set_morphology(vitalsim::physiology::respiratory::BreathingMorphology::obstructive())
+        .unwrap();
+    assert!(normal.morphology().inspiratory_fraction > obstructive.morphology().inspiratory_fraction);
+    let input = controls();
+    let dt = Duration::from_millis(10);
+    // Measure expiratory fraction of the cycle from actual flow signs.
+    let mut normal_exp: f64 = 0.0;
+    let mut obstructive_exp: f64 = 0.0;
+    for _ in 0..500 {
+        if normal.advance(dt, &input).unwrap().airflow_l_s < 0.0 {
+            normal_exp += 1.0;
+        }
+        if obstructive.advance(dt, &input).unwrap().airflow_l_s < 0.0 {
+            obstructive_exp += 1.0;
+        }
+    }
+    let normal_fraction = normal_exp / 500.0;
+    let obstructive_fraction = obstructive_exp / 500.0;
+    assert!(obstructive_fraction > normal_fraction, "obstruction must lengthen expiration");
+    // Exhalation longer than inhalation in both (normal I:E ~1:1.6).
+    assert!(normal_fraction > 0.5);
+}
+
+#[test]
+fn morphology_changes_preserve_phase_gas_stores_and_reject_invalid_values() {
+    let mut model = RespiratoryModel::new(parameters(), state()).unwrap();
+    let input = controls();
+    run(&mut model, &input, 137, 10);
+    let before = model.clone();
+    let phase_before = model.breath_phase();
+    let state_before = model.state();
+
+    let mut invalid = vitalsim::physiology::respiratory::BreathingMorphology::normal();
+    invalid.inspiratory_fraction = 0.85;
+    assert!(model.set_morphology(invalid).is_err());
+    assert_eq!(model, before);
+
+    let mut obstructive = vitalsim::physiology::respiratory::BreathingMorphology::normal();
+    obstructive.obstructive = true;
+    model.set_morphology(obstructive).unwrap();
+    assert_eq!(model.breath_phase(), phase_before);
+    assert_eq!(model.state(), state_before);
+    assert!(model.morphology().obstructive);
+}
+
+#[test]
+fn apnea_produces_zero_airflow_and_zero_moved_volume() {
+    let mut model = RespiratoryModel::new(parameters(), state()).unwrap();
+    let mut input = controls();
+    run(&mut model, &input, 100, 10);
+    input.frequency_bpm = 0.0;
+    for _ in 0..100 {
+        let output = model.advance(Duration::from_millis(10), &input).unwrap();
+        assert_eq!(output.airflow_l_s, 0.0);
+        assert_eq!(output.air_volume_l, 0.0);
+    }
 }

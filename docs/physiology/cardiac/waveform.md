@@ -293,23 +293,6 @@ about 114 ms before the ventricular event, a QRS above 0.05 mV for roughly
 magnitude away. The calibration used illustrative effective cross sections; it
 is not patient-specific anatomy.
 
-## Sensor artifacts (noise, baseline wander, motion)
-
-Optional ECG sensor artifacts are modeled separately from physiology by
-`cardiac::EcgArtifactModel`, configured through `patient.set_ecg_artifacts(seed,
-parameters)`, the interpreter's `ecg.artifacts` scenario field, or the monitor's
-About panel (mild preset at rest). Parameters: `broadband_rms_mv` per-lead
-Gaussian noise, `wander_rms_mv`/`wander_correlation_s` for first-order OU
-baseline wander, and `motion_rate_hz`/`motion_amplitude_mv` for Poisson motion
-bursts. Presets `clean()`, `mild()`, `moderate()` (default) and `heavy()` are
-calibrated against measured real bands: broadband noise RMS of roughly 0.08,
-0.2, 0.45 and 1.2 mV respectively, matching the progression from cleanest
-MIT-BIH NSR (~0.12 mV) through the Noise Stress Test Database's 18/12/6/0 dB
-records (~0.4-0.6 mV at the most extreme). Artifacts are applied after capture
-on a dedicated `RandomStream::SensorArtifacts`, so they never alter pacing,
-circulation, gas exchange, or any physiological RNG stream; disabling them
-restores deterministic raw voltages from the same state.
-
 ## Limits and validation
 
 Tests check representative normal-sinus limb/chest amplitudes against the old
@@ -327,9 +310,8 @@ an ionic cell, monodomain, or bidomain solver. It omits heart/torso surfaces,
 anisotropy, blood/lung/bone conductivity differences, resolved limb conduction,
 fiber architecture, biophysical rate-dependent restitution, inter-strand coupling,
 wave collisions/reentry, ischemia, electrode contact loss/impedance asymmetry,
-analog filtering, and ADC quantization. Sensor artifacts (broadband noise,
-baseline wander, motion bursts) are modeled but not fitted to any specific
-patient or recording beyond the aggregate bands above. The effective limb roots
+sensor noise/baseline-wander/motion artifacts, analog filtering, and ADC
+quantization. The effective limb roots
 correct an overly attenuating distal-point approximation, but are not
 patient-specific anatomy or a calibrated replacement for a bounded torso/limb
 volume conductor. Spatial discretization can create waveform steps; activation

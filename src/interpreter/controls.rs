@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 use crate::physiology::{
     BaroreflexParameters, Patient, PatientParameters, RespiratoryControls,
     cardiac::{
-        CardiacControls, EcgArtifactParameters, PacingParameters, Rhythm, ecg::TorsoModel,
+        CardiacControls, PacingParameters, Rhythm, ecg::TorsoModel,
         waveform::MyocardialStrand,
     },
     circulation::{HemodynamicParameters, HemodynamicState},
-    respiratory::{GasModelParameters, GasModelState},
+    respiratory::{BreathingMorphology, GasModelParameters, GasModelState},
     stochastic::{RandomSeed},
     variability::PatientVariabilityParameters,
 };
@@ -148,6 +148,9 @@ pub struct Scenario {
     /// Agent responses must enable bounded variability with an explicit seed.
     pub variability: Option<VariabilitySetting>,
     pub breath_resolved_ventilation: Option<bool>,
+    /// Breathing-flow/capnogram morphology: normal rounded breathing or
+    /// obstructive (asthma/COPD-like) sharkfin expiration. Omitted preserves current.
+    pub breathing_morphology: Option<BreathingMorphology>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -206,20 +209,6 @@ pub struct EcgSetting {
     pub strands: Option<Vec<MyocardialStrand>>,
     /// Edit selected current strands without copying the entire strand array.
     pub strand_updates: Option<Vec<StrandUpdate>>,
-    /// Optional sensor artifacts (noise/baseline wander/motion) on published
-    /// ECG voltages. Omitted or null leaves the current artifact setting unchanged;
-    /// an explicit object enables or replaces them with its own seed below.
-    pub artifacts: Option<EcgArtifactSetting>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
-pub enum EcgArtifactSetting {
-    Disabled,
-    Enabled {
-        seed: u64,
-        parameters: EcgArtifactParameters,
-    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -249,13 +238,13 @@ impl Scenario {
             || self.ecg.as_ref().is_some_and(|value| {
                 value.torso.is_some_and(|torso| !torso.is_empty())
                     || value.strands.is_some()
-                    || value.artifacts.is_some()
                     || value.strand_updates.as_ref().is_some_and(|updates| {
                         updates.iter().any(|update| !update.parameters.is_empty())
                     })
             })
             || self.variability.is_some()
             || self.breath_resolved_ventilation.is_some()
+            || self.breathing_morphology.is_some()
     }
 
     /// Validate and apply atomically; failed changes never alter the patient.
@@ -420,6 +409,9 @@ impl Scenario {
             self.breath_resolved_ventilation
                 .unwrap_or(patient.respiratory().breath_resolved_ventilation()),
         );
+        if let Some(morphology) = self.breathing_morphology {
+            next.set_breathing_morphology(morphology)?;
+        }
         if let Some(setting) = &self.variability {
             match setting {
                 VariabilitySetting::Disabled => next.disable_variability(),
@@ -430,16 +422,6 @@ impl Scenario {
                     }
                 }
             }
-        }
-        if let Some(EcgArtifactSetting::Enabled { seed, parameters }) =
-            self.ecg.as_ref().and_then(|setting| setting.artifacts.as_ref())
-        {
-            next.set_ecg_artifacts(RandomSeed(*seed), *parameters)?;
-        } else if matches!(
-            self.ecg.as_ref().and_then(|setting| setting.artifacts.as_ref()),
-            Some(EcgArtifactSetting::Disabled)
-        ) {
-            next.disable_ecg_artifacts();
         }
         *patient = next;
         Ok(())
@@ -464,17 +446,14 @@ pub(super) fn current_configuration(patient: &Patient) -> serde_json::Value {
         },
         "initial_gases": patient.respiratory().state(),
         "ecg": patient.ecg().parameters(),
-        "ecg_artifacts": match patient.ecg().artifact_configuration() {
-            Some((seed, parameters)) => EcgArtifactSetting::Enabled { seed: seed.0, parameters },
-            None => EcgArtifactSetting::Disabled,
-        },
-        "default_ecg_artifact_parameters": EcgArtifactParameters::default(),
         "variability": match patient.variability_configuration() {
             Some((seed, parameters)) => VariabilitySetting::Enabled { seed: seed.0, parameters },
             None => VariabilitySetting::Disabled,
         },
         "default_variability_parameters": PatientVariabilityParameters::default(),
         "breath_resolved_ventilation": patient.respiratory().breath_resolved_ventilation(),
+        "breathing_morphology": patient.respiratory().morphology(),
+        "default_breathing_morphology": BreathingMorphology::normal(),
         "elapsed_ms": patient.output().elapsed.as_millis(),
     })
 }
@@ -555,10 +534,6 @@ mod tests {
                     index: 4,
                     parameters: tissue.into(),
                 }]),
-                artifacts: Some(EcgArtifactSetting::Enabled {
-                    seed: 11,
-                    parameters: EcgArtifactParameters::mild(),
-                }),
                 ..EcgSetting::default()
             }),
             variability: Some(VariabilitySetting::Enabled {
@@ -566,6 +541,7 @@ mod tests {
                 parameters: PatientVariabilityParameters::default(),
             }),
             breath_resolved_ventilation: Some(false),
+            breathing_morphology: Some(BreathingMorphology::obstructive()),
             ..Scenario::default()
         }
     }
@@ -645,14 +621,8 @@ mod tests {
             patient.variability_configuration(),
             Some((RandomSeed(7), PatientVariabilityParameters::default()))
         );
-        assert_eq!(
-            patient.ecg().artifact_configuration(),
-            Some((
-                RandomSeed(11),
-                EcgArtifactParameters::mild()
-            ))
-        );
         assert!(!patient.respiratory().breath_resolved_ventilation());
+        assert!(patient.respiratory().morphology().obstructive);
         for _ in 0..1_000 {
             let output = patient.try_sample().unwrap();
             assert!(output.ecg.leads_mv.iter().all(|value| value.is_finite()));
